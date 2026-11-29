@@ -1,0 +1,5 @@
+# Tested with Python 3.10 (the "mlagents" conda env): torch 2.5.1+cu121, gymnasium 1.4.0, numpy 1.23.5, tensorboard 2.20
+torch>=2.1
+gymnasium>=1.1
+numpy>=1.23
+tensorboard>=2.14

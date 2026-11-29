@@ -279,6 +279,8 @@ MonoBehaviour:
   p2Preview: {fileID: 1942122641}
   startButton: {fileID: 1202759632}
   backButton: {fileID: 108230645}
+  p1ControllerButton: {fileID: 0}
+  p2ControllerButton: {fileID: 0}
   unusableAlpha: 0.3
 --- !u!4 &276347109
 Transform:
@@ -1019,8 +1021,8 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 35
-  m_fontSizeBase: 35
+  m_fontSize: 30
+  m_fontSizeBase: 30
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18
@@ -1537,8 +1539,8 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 40
-  m_fontSizeBase: 40
+  m_fontSize: 30
+  m_fontSizeBase: 30
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18

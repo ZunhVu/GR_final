@@ -42,7 +42,6 @@ public class RoundManager : MonoBehaviour
     [Tooltip("Logs who can act first after every hit or block, e.g. \"P1 stab Blocked: P1 -1\"")]
     [SerializeField] private bool logFrameAdvantage = true;
 
-    private static RoundManager active;   // the manager stepping the fighters in this scene
     private readonly List<BaseFighter.PendingHit> hits = new List<BaseFighter.PendingHit>();
     private readonly int[] wins = new int[2];
 
@@ -68,13 +67,26 @@ public class RoundManager : MonoBehaviour
     public string LastRoundReason { get; private set; } = "";  // "K.O.", "DOUBLE K.O." or "TIME"
     // Ticks since the match started (0 = the first tick of the match). Inputs in a match log are stamped with it.
     public int MatchTick { get; private set; }
-    public float RoundTimeSeconds => roundTimeSeconds;
+    // Settable so training can use shorter rounds (applies from the next round)
+    public float RoundTimeSeconds { get => roundTimeSeconds; set => roundTimeSeconds = Mathf.Max(1f, value); }
     public int IntroTicks => SecondsToTicks(introDelay);
     public int RoundOverTicks => Mathf.Max(1, SecondsToTicks(roundOverDelay));
     public int MatchOverTicks => Mathf.Max(1, SecondsToTicks(matchOverDelay));
     public int FighterCount => fighters != null ? fighters.Length : 0;
     public BaseFighter GetFighter(int i) => Fighter(i);
     public bool IsTrainingMode => trainingMode;
+
+    // RL training arena: no pauses (no intro, no K.O. / winner screens), matches restart by themselves, no frame advantage log.
+    // The rules of the fight itself are unchanged. Call before the match starts (MatchSetup does).
+    public void ConfigureForAgentTraining()
+    {
+        introDelay = 0f;
+        roundOverDelay = 0f;
+        matchOverDelay = 0f;
+        autoRestartMatch = true;
+        logFrameAdvantage = false;
+        trainingMode = false;   // real rounds with KOs and a timer (the dummy "training mode" never ends a round)
+    }
 
     // Training: endless fight against the dummy. Call before the match starts (MatchSetup does).
     public void SetTrainingMode(bool on) => trainingMode = on;
@@ -91,20 +103,17 @@ public class RoundManager : MonoBehaviour
     public event Action TickFinished;                 // every tick, after everything (moves, timer, round end)
     public event Action<bool> ManualRestart;          // R pressed (false = round, true = whole match), before the restart
 
-    // True if a RoundManager steps this fighter, so the fighter shouldn't step itself
+    // True if a RoundManager steps this fighter, so the fighter shouldn't step itself.
+    // Each fighter remembers its own manager (Driver), so several arenas can run side by side in one scene (RL training).
     public static bool Drives(BaseFighter f) =>
-        active != null && active.isActiveAndEnabled && active.fighters != null && Array.IndexOf(active.fighters, f) >= 0;
+        f != null && f.Driver != null && f.Driver.isActiveAndEnabled && f.Driver.fighters != null &&
+        Array.IndexOf(f.Driver.fighters, f) >= 0;
 
     private void OnEnable()
     {
-        active = this;
         // Unity normally runs up to a third of a second of ticks to catch up after a hitch
+        // (TrainingStepper lifts this again while training, when the game runs as fast as possible)
         Time.maximumDeltaTime = Time.fixedDeltaTime * maxTicksPerFrame;
-    }
-
-    private void OnDisable()
-    {
-        if (active == this) active = null;
     }
 
     private bool started;
@@ -258,7 +267,7 @@ public class RoundManager : MonoBehaviour
         Announcement = reason;
         LockInput(true);
 
-        Debug.Log($"Round {RoundNumber}: {reason}, {(winner == -1 ? "draw" : "P" + (winner + 1) + " wins")} " +
+        GameLog.Info($"Round {RoundNumber}: {reason}, {(winner == -1 ? "draw" : "P" + (winner + 1) + " wins")} " +
                   $"({wins[0]} - {wins[1]})");
         RoundEnded?.Invoke(winner);
     }
@@ -280,13 +289,15 @@ public class RoundManager : MonoBehaviour
         phase = Phase.MatchOver;
         phaseTicksLeft = Mathf.Max(1, SecondsToTicks(matchOverDelay));
         Announcement = winner == -1 ? "DRAW" : "P" + (winner + 1) + " WINS";
-        Debug.Log("Match over: " + Announcement);
+        GameLog.Info("Match over: " + Announcement);
         MatchEnded?.Invoke(winner);
     }
 
     public void StartMatch()
     {
         started = true;
+        if (fighters != null)
+            foreach (BaseFighter f in fighters) if (f != null) f.Driver = this;   // these fighters are stepped by this manager
         MatchWinnerIndex = -2;
         wins[0] = wins[1] = 0;
         RoundNumber = 1;
@@ -368,7 +379,7 @@ public class RoundManager : MonoBehaviour
         int defenderBusy = h.target.StunTicksLeft;
         int attackerBusy = Mathf.Max(h.attacker.RecoveryTicksLeft, h.attacker.StunTicksLeft);   // a trade stuns the attacker too
         int advantage = defenderBusy - attackerBusy;
-        Debug.Log($"{h.attacker.name} {h.attack.name} {type}: {h.attacker.name} {advantage:+0;-0;0} " +
+        GameLog.Info($"{h.attacker.name} {h.attack.name} {type}: {h.attacker.name} {advantage:+0;-0;0} " +
                   $"(defender busy {defenderBusy}, attacker busy {attackerBusy})");
     }
 

@@ -32,6 +32,9 @@ public abstract class BaseFighter : MonoBehaviour
     // (the fighter stands still), but attacks and stun already running still finish.
     public bool InputLocked { get; set; }
 
+    // The RoundManager that steps this fighter (set when its match starts). Null = the fighter steps itself.
+    public RoundManager Driver { get; set; }
+
     // Set by MatchSetup when the fighters are spawned
     public void SetOpponent(BaseFighter other) => opponent = other;
     public void SetStage(Collider2D left, Collider2D right)
@@ -173,7 +176,7 @@ public abstract class BaseFighter : MonoBehaviour
             stunTicks = atk.blockStunTicks;
             stunStartedThisTick = true;
             ApplyPushback(pushDir, atk.blockPushback, atk.blockStunTicks, attacker);
-            Debug.Log(name + " Blocked " + atk.name);
+            GameLog.Info(name + " Blocked " + atk.name);
         }
         else
         {
@@ -204,7 +207,7 @@ public abstract class BaseFighter : MonoBehaviour
             ApplyPushback(pushDir, atk.hitPushback, atk.hitStunTicks, attacker);
             if (atk.knockdown) StartKnockdown(atk);
         }
-        Debug.Log(name + " " + type + " by " + atk.name);
+        GameLog.Info(name + " " + type + " by " + atk.name);
         OnInterrupted();
         HitReceived?.Invoke(type, atk);
         if (attacker != null && attacker != this) attacker.OnHitLanded(type, atk);
@@ -265,6 +268,16 @@ public abstract class BaseFighter : MonoBehaviour
             attacker.StartPush(-dir, distance, ticks);
         else
             StartPush(dir, distance, ticks);
+    }
+
+    // The x range the fighter's centre can be in (between the walls). False if the walls aren't set.
+    public bool TryGetStage(out float minX, out float maxX)
+    {
+        minX = maxX = 0f;
+        if (leftWall == null || rightWall == null) return false;
+        minX = leftWall.bounds.max.x + BodyHalfWidth;
+        maxX = rightWall.bounds.min.x - BodyHalfWidth;
+        return true;
     }
 
     // True if this fighter is touching the wall on the given side (+1 = right wall, -1 = left wall)

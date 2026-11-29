@@ -208,7 +208,9 @@ public class MatchRecorder : MonoBehaviour
                 CharacterData d = fighter.Data;
                 info.character = d != null ? d.name : "";
                 info.displayName = d != null ? d.displayName : f.name;
-                info.controller = fighter.Controller != null ? fighter.Controller.GetType().Name : "none";
+                info.controller = fighter.Controller is NeuralOpponent net
+                    ? $"NeuralOpponent ({net.Kind}, {net.ModelName})"   // which trained network played
+                    : fighter.Controller != null ? fighter.Controller.GetType().Name : "none";
                 info.dataHash = d != null ? DataHash(d) : "";
             }
             else if (f != null)

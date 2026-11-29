@@ -31,7 +31,8 @@ the baseline and the training partner for an **RL agent** trained with Unity ML-
 | Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done (the low attack needs its data and animation) |
 | Target combo (follow-up), knockdown | Done (code; the follow-up and knockdown animations still need drawing) |
 | Match logs (setup + every input + events + stats, enough to replay a match) | Done (the replay player itself isn't written yet) |
-| ML-Agents agent, training scene, evaluation | Planned |
+| ML-Agents agent (FighterAgent, opponent profile, curriculum, several arenas, config) | Done (code); training scene and runs next |
+| Training runs, evaluation | Planned |
 
 ---
 
@@ -272,6 +273,31 @@ The game is capped at 60 fps (`FrameRateLock`, no setup needed).
 
 ---
 
+## Training the agent
+
+**Python:** the conda environment `mlagents` (`D:\Setup\anaconda\miniconda\envs\mlagents`: Python 3.10, mlagents 1.2, PyTorch). **Unity:** ML-Agents 4.2.
+
+### Training scene (one arena, then duplicate it)
+1. Make a scene **Training** with the stage walls, two spawn points, a **RoundManager** and a **MatchSetup** (as in FightingScene, no UI needed).
+2. Add an empty object **Agent** with **FighterAgent** (Behavior Parameters and Decision Requester come with it). Leave Behavior Type on **Default**.
+3. **MatchSetup:** default P1 / P2 = Myrmillo, **P1 Agent** = Agent, tick **Agent Training Arena** and **Curriculum Opponent**.
+4. Put the walls, spawns, RoundManager, MatchSetup and Agent under one parent **Arena**, then duplicate it 8–16 times, moved apart (e.g. 10 units in x), so the arenas don't overlap.
+
+### Run
+```
+conda activate mlagents
+cd D:\Code\GR_final
+mlagents-learn config\fighter.yaml --run-id=three_moves_v1 --time-scale=20
+```
+Then press **Play** in Unity. Watch progress with `tensorboard --logdir results`. The trained model is `results/<run-id>/Fighter.onnx`.
+The curriculum (`opponent_stage`) moves from dummy Idle → dummy Block / Attack → random-style CPU as the reward rises.
+
+**1-move agent:** set **Move Set = One Move** on every FighterAgent and use another run id (e.g. `one_move_v1`).
+
+### Playing against a trained agent
+In FightingScene, add an Agent object, drag it into **MatchSetup → P1 Agent** (or P2 Agent), set its **Behavior Type = Inference Only**
+and **Model** = the `.onnx` file. The MatchRecorder logs its matches like any other (controller `FighterAgent`).
+
 ## Roadmap
 
 1. **Moves:** the low attack's data and animation, then a target combo (Stab / Low → follow-up) that causes a knockdown
@@ -281,7 +307,6 @@ The game is capped at 60 fps (`FrameRateLock`, no setup needed).
 
 ## Known limitations
 
-- RoundManager keeps a single static "active" manager, so only **one arena per scene** is supported for now.
-- Several scripts print to the Console on every hit. That's useful while testing, but it needs turning off before training.
+- The per-hit Console messages (`GameLog`) are switched off automatically while a trainer is connected; set `GameLog.Enabled` by hand otherwise.
 - **Turn the MatchRecorder off for training**: with auto restart it would write a file for every one of thousands of matches.
 - Sprite atlases with **Tight** packing can't be recoloured (SpriteRecolor warns and leaves those frames unchanged).

@@ -60,8 +60,8 @@ MonoBehaviour:
     recoveryTicks: 7
     hitboxOffset: {x: 0.105, y: 0.1}
     hitboxSize: {x: 0.1, y: 0.1}
-    extraHurtboxOffset: {x: 0, y: 0}
-    extraHurtboxSize: {x: 0, y: 0}
+    extraHurtboxOffset: {x: 0.1, y: 0.09}
+    extraHurtboxSize: {x: 0.08, y: 0.06}
     extraHurtboxStartTick: 0
     extraHurtboxEndTick: 0
     forwardMove: 0

@@ -1,0 +1,78 @@
+# PPO training config for the fighting game agent (behavior name "Fighter", set by FighterAgent).
+#
+# Run from D:\Code\GR_final in the Anaconda Prompt:
+#   conda activate mlagents
+#   mlagents-learn config\fighter.yaml --run-id=three_moves_v1 --time-scale=20
+# then press Play on the Training scene in Unity.
+# For the 1-move agent, set Move Set = One Move on every FighterAgent and use another run id (e.g. one_move_v1).
+# Continue a stopped run: add --resume.   Watch it: tensorboard --logdir results
+
+behaviors:
+  Fighter:
+    trainer_type: ppo
+    hyperparameters:
+      batch_size: 512            # decisions per gradient step
+      buffer_size: 10240         # decisions collected before each update (then thrown away: PPO is on-policy)
+      learning_rate: 3.0e-4
+      learning_rate_schedule: linear
+      beta: 5.0e-3               # entropy bonus: keeps trying other actions early on
+      epsilon: 0.2               # PPO clipping range
+      lambd: 0.95                # GAE: blend of real returns and the critic's estimates
+      num_epoch: 3               # passes over each buffer
+    network_settings:
+      normalize: false           # observations are already 0..1 (or -1..1)
+      hidden_units: 256
+      num_layers: 2
+    reward_signals:
+      extrinsic:
+        gamma: 0.99              # looks about 100 decisions (~7 s) ahead
+        strength: 1.0
+    time_horizon: 256            # decisions per trajectory chunk before the critic's estimate is used
+    max_steps: 10000000          # total decisions (all arenas together)
+    summary_freq: 20000
+    checkpoint_interval: 500000
+    keep_checkpoints: 20
+
+# Curriculum: the opponent gets harder once the agent's average round reward passes the threshold.
+# A round's reward is about +2 at best (all damage dealt + win) and -2 at worst.
+environment_parameters:
+  opponent_stage:                # read by MatchSetup.ChooseOpponent at the start of every round
+    curriculum:
+      - name: DummyIdle          # learn to walk in and hit
+        completion_criteria:
+          measure: reward
+          behavior: Fighter
+          signal_smoothing: true
+          min_lesson_length: 200
+          threshold: 1.5
+        value: 0.0
+      - name: DummyBlockOrAttack # go low against a blocker, block and punish an attacker
+        completion_criteria:
+          measure: reward
+          behavior: Fighter
+          signal_smoothing: true
+          min_lesson_length: 500
+          threshold: 0.8
+        value: 1.0
+      - name: RandomCPU          # a new random CPU style every round
+        value: 2.0
+  round_seconds:                 # shorter rounds while learning the basics (same thresholds, so it moves with the stage)
+    curriculum:
+      - name: DummyIdle
+        completion_criteria:
+          measure: reward
+          behavior: Fighter
+          signal_smoothing: true
+          min_lesson_length: 200
+          threshold: 1.5
+        value: 30.0
+      - name: DummyBlockOrAttack
+        completion_criteria:
+          measure: reward
+          behavior: Fighter
+          signal_smoothing: true
+          min_lesson_length: 500
+          threshold: 0.8
+        value: 45.0
+      - name: RandomCPU
+        value: 100.0

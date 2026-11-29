@@ -14,7 +14,7 @@ public class Health : MonoBehaviour
     {
         if (IsKO) return;
         Current = Mathf.Max(0, Current - amount);
-        Debug.Log(name + " health: " + Current);
+        GameLog.Info(name + " health: " + Current);
     }
 
     public void ResetHealth() => Current = maxHealth;

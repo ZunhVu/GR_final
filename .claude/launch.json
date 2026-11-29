@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tensorboard",
+      "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
+      "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir", "rl/runs", "--port", "6006", "--reload_interval", "15"],
+      "port": 6006
+    }
+  ]
+}

@@ -152,6 +152,9 @@ MonoBehaviour:
   defaultP2: {fileID: 11400000, guid: 6ecb6c717a707bd43a4b651b423f6918, type: 2}
   defaultMode: 1
   dummyStartState: 0
+  defaultOpponent: 1
+  ppoModel: {fileID: 0}
+  dqnModel: {fileID: 0}
   p1Spawn: {fileID: 1961855389}
   p2Spawn: {fileID: 829595842}
   leftWall: {fileID: 488768527}
@@ -160,6 +163,12 @@ MonoBehaviour:
   p2HealthBar: {fileID: 1449456427}
   roundManager: {fileID: 1978194992}
   playerActions: {fileID: -944628639613478452, guid: 2778e10ca43d84844aa159f2b6913938, type: 3}
+  p1Agent: {fileID: 0}
+  p2Agent: {fileID: 0}
+  agentTrainingArena: 0
+  curriculumOpponent: 1
+  defaultOpponentStage: 2
+  earlierStageChance: 0.1
   menuScene: CharacterSelect
 --- !u!4 &78126724
 Transform:

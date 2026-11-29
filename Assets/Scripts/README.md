@@ -8,6 +8,7 @@ Fighter               BaseFighter → Fighter, FighterAnimator, Health, SpriteRe
 Control               FighterCommand / IFighterController, PlayerController, TrainingDummy, ScriptedCPU
 Match                 MatchSetup, RoundManager, MatchSettings, FrameRateLock
 UI / menus            HealthBar, RoundHUD, MatchEndMenu, MainMenu, CharacterSelectMenu
+RL agent              FighterAgent, FighterObservations, NeuralOpponent, OpponentProfile, AgentStepper, GameLog
 ```
 
 ---
@@ -177,6 +178,9 @@ block (chance, crouching against lows) if `IsThreatened` → attack (chance) if 
   `lowVsStandingBlockChance` (70%), it tries the crouching attacks first, because a low gets past a standing block.
 - **Follow-up:** checked every tick. When `FollowUpAvailable`, it decides once and presses after `followUpDelayTicks` (2): `followUpChance` (80%) after a hit, where it combos, but only `followUpOnBlockChance` (15%) after a block (`FollowUpAfterBlock`), where it can be punished.
 - A knocked-down opponent can't be hit, so `AttackWouldReach` is false and the CPU just walks in while it gets up.
+- **Training personalities:** with `randomizeEachRound`, `RandomizePersonality()` picks every chance and the reaction time
+  from its range at each round start (`extremeChance` 20%: the lowest or highest value instead), so each round is one consistent
+  style. Off by default: the baseline CPU is unchanged. `Personality` describes the current settings.
 - `Roll(chance)` makes a weighted random yes/no.
 - All randomness comes from `System.Random(seed)`, so runs are repeatable.
 
@@ -189,11 +193,20 @@ Builds the match in `Awake`:
 1. Picks the mode and characters (`MatchSettings`, or `defaultMode` / `defaultP1` / `defaultP2`).
 2. Spawns both prefabs (`Setup`, `SetStage`, `SetStart`).
 3. Links the opponents.
-4. P1 = `PlayerController`. P2 = `TrainingDummy` (starting in `dummyStartState`) in Training, `ScriptedCPU` in Versus. The unused controllers are disabled.
+4. Controllers (`AssignController`): Training = `PlayerController` (P1) against the `TrainingDummy` (starting in `dummyStartState`).
+   Versus = each side follows `MatchSettings.p1Controller` / `p2Controller` (`defaultP1Controller` / `defaultP2Controller` without
+   the select screen): `PlayerController`, `ScriptedCPU`, or a `NeuralOpponent` running the PPO / DQN network (`ppoModel` / `dqnModel`,
+   or `Resources/Models/fighter_ppo` / `fighter_dqn` when empty). Only one side can be the Player (two Players → P2 becomes the CPU);
+   a missing model logs an error and uses the scripted CPU. The unused controllers are disabled (`DisableControllers`).
 5. Gives P2 the alt palette in a mirror match.
 6. Sets up the health bars, calls `RoundManager.SetTrainingMode` (Training or not), then `RoundManager.SetFighters`.
 
 **Escape** loads `menuScene` (CharacterSelect). Helpers: `GetOrAdd<T>`, `SetEnabled<T>`.
+7. **RL agents (optional):** with `p1Agent` set, P1 is played by that FighterAgent instead of the keyboard (`p2Agent` = self-play).
+   With `agentTrainingArena`, the RoundManager is set up for training, and with `curriculumOpponent` P2 gets both a
+   TrainingDummy and a ScriptedCPU; `ChooseOpponent` picks one at every round start from the trainer's `opponent_stage`
+   (0 dummy Idle, 1 dummy Block or Attack, 2 CPU with a random style), sometimes revisiting an earlier stage
+   (`earlierStageChance`), and applies `round_seconds`. A CPU with **Randomize Each Round** gets `RandomizePersonality()` every round.
 
 ### `RoundManager.cs`
 The referee and the clock. `fighters[0]` is P1 and `fighters[1]` is P2.
@@ -222,6 +235,11 @@ The referee and the clock. `fighters[0]` is P1 and `fighters[1]` is P2.
 
 The timer counts **ticks** (6000 for 100 s), not real time, so it's exact and the same on every run.
 
+**Several arenas:** each fighter stores the RoundManager that steps it (`BaseFighter.Driver`, set in `StartMatch`), so
+`Drives(f)` works per arena and many RoundManagers can run in one scene.
+`ConfigureForAgentTraining()` (called by MatchSetup in a training arena): no intro or end pauses, auto restart, no
+frame advantage log, real rounds. `RoundTimeSeconds` is settable (the curriculum shortens early rounds).
+
 ### `MatchRecorder.cs`
 Writes a JSON log per match (put it on the RoundManager's GameObject): setup, input changes, events and stats.
 
@@ -249,12 +267,77 @@ Shows the RoundManager's state. All fields are optional.
 (one Image per round needed to win, gold when won), `announcementText` (the big centre text, hidden when empty). In Training mode the timer and markers are hidden.
 
 ### `MatchSettings.cs` (static)
-`mode` (`GameMode.Training` / `Versus`), `p1`, `p2`, `HasPicks`, `ClearPicks()`. Carries the menu's mode and the select-screen picks into the
+`mode` (`GameMode.Training` / `Versus`), `p1`, `p2`, `p1Controller` / `p2Controller` (`ControllerType.Player` / `ScriptedCPU` / `PPO` /
+`DQN`, kept between matches), `HasPicks`, `ClearPicks()`, `Describe(type)`, `Next(current, otherSide)` (the next choice, skipping
+Player when the other side is the Player). Carries the menu's mode and the select-screen picks into the
 fight scene, because static values survive scene loads.
 
 ### `FrameRateLock.cs` (static)
 Runs automatically before the first scene loads (`RuntimeInitializeOnLoadMethod`). It turns VSync off,
 sets `targetFrameRate = 60`, and keeps `fixedDeltaTime = 1/60`.
+
+---
+
+## RL agent
+
+### `FighterAgent.cs` (ML-Agents `Agent` + `IFighterController`)
+The learning player. Like every controller it only answers `GetCommand`, so it plays by the same rules as a human or the CPU.
+Put it on its **own GameObject** (with Behavior Parameters and Decision Requester, added automatically) and drag it into
+`MatchSetup → P1 Agent`. `Bind(self, opponent, roundManager)` connects it.
+
+| Part | Details |
+|---|---|
+| Episode | One round. `OnRoundEnded` adds the win / loss reward and calls `EndEpisode` |
+| Decisions | Every `decisionPeriod` (4) ticks. `Awake` writes the Behavior Parameters from code: `ObservationSize` (47) observations, 3 discrete branches |
+| Actions | Move: stay / **forward** / **back** (relative to the opponent, back = block). Crouch: no / yes. Attack: none / attack / follow-up |
+| Holding a decision | `GetCommand` repeats the move and crouch every tick; an attack press is held until it comes out (`AttackSerial` changes) |
+| Masks | `WriteDiscreteActionMask`: the follow-up only when `FollowUpAvailable`, never for **One Move** |
+| `moveSet` | **ThreeMoves** (Stab, low stab, follow-up) or **OneMove** (Stab only: attacking always stands up; crouch-blocking still works) |
+| Observations | `FighterObservations.Collect` (47): time left, both health fractions; distance, distance to the wall behind each fighter, "would my Stab / low stab reach"; per fighter (14): can act, crouching, hitstun, blockstun, knocked down, stun left, attack phase (3), attack type (3), attack ticks left, walking toward / away; follow-up (4); `OpponentProfile` (7). All seen from the agent's side (+ = toward the opponent) |
+| `observeOpponentProfile` | Off = the profile observations are 0 (for the "with vs without reading the opponent" comparison) |
+| Rewards | `+ damage dealt / max health`, `- damage taken / max health`, `+1` win / `-1` loss (`winReward`, `lossPenalty`), optional `knockdownBonus` |
+| `Heuristic` | Behavior Type **Heuristic Only**: play the agent yourself with A / D / S / J to test the setup |
+
+### `FighterObservations.cs` (static)
+The agent's 47 observations, in one place: `Collect(list, self, opponent, roundManager, profile, followUpAllowed, observeProfile)`.
+Used by `FighterAgent` and `NeuralOpponent`. `rl/fightenv/env.py` builds the same numbers in Python, so a network trained
+there sees the same inputs in the game.
+
+### `NeuralOpponent.cs` (`IFighterController`)
+A trained PPO or DQN network (trained in Python, `rl/`, with CleanRL) playing a fighter, on either side. It runs on the CPU with the Inference
+Engine (`com.unity.ai.inference`), with no ML-Agents trainer or Academy. `Init(me, opponent, roundManager, model, algorithm)` sets it up.
+It reproduces the training environment: a decision every `decisionPeriod` (4) ticks, held in between, with an attack press
+held until it comes out. Observations come from `FighterObservations`, including its own `OpponentProfile` (reset each round).
+- **PPO:** one choice per branch from the 8 actor logits, with the follow-up masked when unavailable. The choice is sampled
+  (`samplePolicy`, as in training and evaluation) or the most likely one.
+- **DQN:** the joint action with the highest of the 18 Q values; an unavailable follow-up is played as "no attack".
+
+Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx`, written by `rl/export_onnx.py` (input `obs` [1, 47];
+output `logits` [1, 8] or `q_values` [1, 18]). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
+
+**Checks** (`Assets/Editor/NeuralOpponentChecks.cs`, menu **Tools > Fighting Game**):
+- *Check Neural Opponent Models*: the Inference Engine's outputs equal PyTorch's for observations from real games (`rl/exports/*.vectors.json`).
+- *Play Test Neural Opponents*: the two controller buttons cycle correctly (never two Players); 8 fast-forwarded matches with
+  different controllers per side (Player standing still, scripted CPU, PPO, DQN; AI on the left; AI vs AI). Results go to
+  `Logs/neural_opponent_playtest.json`.
+- Headless: `Unity.exe -batchmode -projectPath . -executeMethod NeuralOpponentChecks.RunAllBatch -logFile Logs/neural_check.log`.
+
+### `OpponentProfile.cs`
+The opponent's habits, measured during play (the agent's short-term memory). 7 rates from 0 to 1, each a moving
+average (weight 0.15) over the recent times the situation came up, starting at 0.5:
+`BlockRate` (blocked when free and attacked), `CrouchBlockShare`, `AttackRate` (attacked within 8 ticks when free and
+in range), `LowShare`, `FollowUpAfterBlock`, `AttackAfterBlockstun` (within 10 ticks), `WhiffRate`.
+`Tick` runs every tick from `FighterAgent.GetCommand` / `NeuralOpponent.GetCommand`; `OnWeHitThem` / `OnTheyHitUs` come from the fighters' `HitReceived`.
+`Write(list, enabled)` appends the 7 rates to the observations.
+Reset each round (`resetProfileEachRound`) or each match.
+
+### `AgentStepper.cs`
+Steps ML-Agents once per tick **before** the RoundManagers (`DefaultExecutionOrder(-1000)`, Academy automatic stepping off),
+so agents decide on the state at the start of the tick. Added by `FighterAgent` if the scene has none. While a trainer
+is connected it turns `GameLog` off and lifts the catch-up limit so the game can run fast.
+
+### `GameLog.cs` (static)
+`GameLog.Info(message)` replaces `Debug.Log` for the per-hit messages. `GameLog.Enabled = false` silences them (training).
 
 ---
 
@@ -271,6 +354,10 @@ to mirror the bar for player 2.
 ### `CharacterSelectMenu.cs` (CharacterSelect scene)
 - Builds one button per roster character (it fills a child Image named **Portrait**).
 - Flow: P1 pick → opponent pick (CPU in Versus, dummy in Training) → **Start**, which writes the picks to `MatchSettings` and loads FightingScene. The instruction text shows the mode.
+- **Versus: one controller button per side** ("P1: Player", "P2: Scripted CPU"...), under that side's preview. Each click picks the
+  next of Player / Scripted CPU / PPO agent / DQN agent (`MatchSettings.p1Controller` / `p2Controller`); Player is skipped while the
+  other side is the Player. With no Player, the two AIs play each other. Drag buttons into `p1ControllerButton` / `p2ControllerButton`,
+  or leave them empty: copies of Start are made. Hidden in Training.
 - **Back** undoes the last pick, or returns to the Menu when nothing is picked.
 - `Refresh()` updates the text, previews and faded / usable buttons (`SetUsable`, using a CanvasGroup).
 
