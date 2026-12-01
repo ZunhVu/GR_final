@@ -13,6 +13,8 @@
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
 #      Arguments come from train.py instead of tyro; wandb, video capture and the HF upload are left out.
 #   4. Default hyperparameters follow config/fighter.yaml (the ML-Agents setup), not CartPole's; hidden size 256.
+#   5. Self-play (agents/selfplay.py): from curriculum stage 3 the envs' opponent is often a frozen snapshot of this
+#      agent; run.self_play adds snapshots between iterations. The PPO update itself only sees the learner's side.
 from __future__ import annotations
 
 import random
@@ -266,6 +268,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
                 if cur.add(ep_returns[i]):
                     apply_curriculum(envs, cur)
                     run.on_stage_up(global_step)
+                    run.self_play.update(policy, envs, global_step, cur.stage, run)   # MODIFIED: first snapshot
                 ep_returns[i] = 0.0
 
             next_obs, next_done = torch.Tensor(next_obs).to(device), torch.Tensor(next_done).to(device)
@@ -372,6 +375,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
             "approx_kl": approx_kl.item(), "explained_variance": float(explained_var)})
         run.maybe_evaluate(policy, global_step)
         run.maybe_checkpoint(policy, global_step)
+        run.self_play.update(policy, envs, global_step, cur.stage, run)   # MODIFIED: self-play snapshots
 
     envs.close()
     run.final_step = global_step

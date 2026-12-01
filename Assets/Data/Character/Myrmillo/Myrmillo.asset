@@ -67,7 +67,7 @@ MonoBehaviour:
     forwardMove: 0
     moveStartTick: 1
     moveEndTick: 0
-    damage: 4
+    damage: 3
     chipDamage: 1
     hitStunTicks: 13
     blockStunTicks: 8

@@ -16,19 +16,26 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fightsim import HIT_NAMES, Match, ReplayController, default_character  # noqa: E402
+from fightsim import HIT_NAMES, MYRMILLO, MYRMILLO_AGENTS_V1, MYRMILLO_FREEZE_V1, Match, ReplayController, default_character  # noqa: E402
 from fightsim.data import repo_root  # noqa: E402
 
-# MatchRecorder.DataHash of the character data the simulator copies (Myrmillo.asset as of the "freeze" commit).
-# Logs recorded with other numbers can't be reproduced, so they are skipped. Update this when the asset changes.
-CURRENT_DATA_HASH = "f1f5ed53"
+# MatchRecorder.DataHash -> the character numbers a log was recorded with. A log with an unknown hash is replayed
+# with the current Myrmillo.asset (default_character); if it reproduces, add its hash here.
+#   f1f5ed53  freeze commit d60018fc (25 Nov): low stab 4 damage, no extended hurtbox
+#   1911dded  first agents commit 48ef8939 (29 Nov): low stab 4 damage, extended hurtbox
+#   6e3adf82  since 1 Dec 2026 (the current Myrmillo.asset): low stab 3 damage, extended hurtbox
+DATA_BY_HASH = {
+    "f1f5ed53": MYRMILLO_FREEZE_V1,
+    "1911dded": MYRMILLO_AGENTS_V1,
+    "6e3adf82": MYRMILLO,
+}
 
 EVENT_RE = re.compile(r"^\s*(\d+)\s+(hit|block)\s+(P\d) (.+?) -> (P\d): (\w+), (\d+) damage")
 
 
-def replay(log: dict):
+def replay(log: dict, character):
     rules = log["rules"]
-    m = Match.create(default_character(), round_seconds=rules["roundTicks"] / 60.0,
+    m = Match.create(character, round_seconds=rules["roundTicks"] / 60.0,
                      rounds_to_win=rules["roundsToWin"], intro_ticks=rules["introTicks"],
                      round_over_ticks=rules["roundOverTicks"], match_over_ticks=rules["matchOverTicks"])
     for i, f in enumerate(m.fighters):
@@ -71,13 +78,16 @@ def check(path: Path, verbose: bool = False):
     """True = reproduced exactly, False = differs, None = skipped."""
     log = json.loads(path.read_text(encoding="utf-8-sig"))
     hashes = {p.get("dataHash") for p in log["players"]}
-    if hashes != {CURRENT_DATA_HASH}:
-        print(f"SKIP  {path.name}: recorded with other character data (dataHash {', '.join(sorted(hashes))})")
+    if len(hashes) != 1:
+        print(f"SKIP  {path.name}: the two players have different character data ({', '.join(sorted(map(str, hashes)))})")
         return None
+    data_hash = next(iter(hashes))
+    known = data_hash in DATA_BY_HASH
+    character = DATA_BY_HASH[data_hash] if known else default_character()
     if any("restart" in e for e in log["events"]):
         print(f"SKIP  {path.name}: contains a manual restart (R)")
         return None
-    sim_events, sim_rounds = replay(log)
+    sim_events, sim_rounds = replay(log, character)
     rec_events = recorded(log)
     ok = True
     n = min(len(sim_events), len(rec_events))
@@ -98,8 +108,12 @@ def check(path: Path, verbose: bool = False):
             if verbose:
                 print("  round", i + 1, "\n   sim", s, "\n   rec", {k: r[k] for k in ("endTick", "winner", "health", "x")})
     matched = first_bad if first_bad is not None else n
-    print(f"{'OK  ' if ok else 'FAIL'}  {path.name}: {matched}/{len(rec_events)} hit/block events match, "
-          f"{min(len(sim_rounds), len(log['rounds']))}/{len(log['rounds'])} rounds simulated")
+    label = 'OK  ' if ok else ('FAIL' if known else 'SKIP')   # unknown numbers that don't match: an older log
+    print(f"{label}  {path.name}: {matched}/{len(rec_events)} hit/block events match, "
+          f"{min(len(sim_rounds), len(log['rounds']))}/{len(log['rounds'])} rounds simulated"
+          + ("" if known else f"  [new dataHash {data_hash}, replayed with the current asset]"))
+    if not known and not ok:
+        return None   # unknown numbers that don't match the current asset: an old log, not a simulator bug
     return ok
 
 

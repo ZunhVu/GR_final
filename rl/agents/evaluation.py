@@ -3,6 +3,9 @@
 Any policy with act(obs [N,47], branch_masks [N,8], deterministic) -> actions [N,3] can be evaluated, plus
 baselines: "random" (uniform valid actions), "idle" (never presses anything) and "cpu" (the ScriptedCPU playing
 the agent's side, i.e. the rule-based AI the RL agent is meant to beat).
+
+Opponents are the env's scripted opponents by name, or other agents: a FrozenPolicy (agents/selfplay.py) plays the
+opponent's fighter and shows up in the results as "agent:<name>".
 """
 from __future__ import annotations
 
@@ -16,7 +19,12 @@ from fightenv import BRANCHES, FightingEnv
 from fightsim import ScriptedCPU
 
 EVAL_OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "random")
-SCORE_OPPONENTS = ("cpu", "cpu_random")     # the best checkpoint is the one that beats the CPU most often
+# The best checkpoint is the one with the best mean match win rate against these and against every "agent:" opponent
+SCORE_OPPONENTS = ("cpu", "cpu_random", "dummy_block")
+
+
+def opponent_label(opponent) -> str:
+    return opponent if isinstance(opponent, str) else f"agent:{opponent.name}"
 
 
 # ----------------------------------------------------------------------------- baselines
@@ -69,9 +77,12 @@ BASELINES = {"random": RandomPolicy, "idle": IdlePolicy, "cpu": ScriptedCPUPolic
 
 def play_matches(policy, opponent: str, n_matches: int, seed: int = 0, n_parallel: int = 8,
                  deterministic: Optional[bool] = None, env_kwargs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Play n_matches full matches against one opponent; returns one stats dict per match."""
+    """Play n_matches full matches against one opponent (a name or a FrozenPolicy); one stats dict per match."""
     env_kwargs = dict(env_kwargs or {})
-    env_kwargs.update(opponent=opponent, episode="match")
+    if isinstance(opponent, str):
+        env_kwargs.update(opponent=opponent, episode="match")
+    else:
+        env_kwargs.update(opponent="policy", opponent_policy=opponent, episode="match")
     env_kwargs.setdefault("round_seconds", 100.0)
     det = getattr(policy, "eval_deterministic", True) if deterministic is None else deterministic
     n_parallel = max(1, min(n_parallel, n_matches))
@@ -138,6 +149,8 @@ def summarize_matches(ms: List[Dict[str, Any]]) -> Dict[str, Any]:
         "match_win_rate_ci95": list(wilson(wins, n)),
         "match_loss_rate": sum(m["match_winner"] == 0 for m in ms) / n,
         "match_draw_rate": sum(m["match_winner"] == -1 for m in ms) / n,
+        "time_draws_per_match": tot("time_draws") / n,
+        "double_kos_per_match": tot("double_kos") / n,
         "unfinished_matches": sum(m["match_winner"] == -2 for m in ms),
         "round_win_rate": tot("rounds_won") / r,
         "rounds_per_match": rounds / n,
@@ -159,14 +172,14 @@ def summarize_matches(ms: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def evaluate_policy(policy, opponents: Sequence[str] = EVAL_OPPONENTS, n_matches: int = 20, seed: int = 12345,
+def evaluate_policy(policy, opponents: Sequence[Any] = EVAL_OPPONENTS, n_matches: int = 20, seed: int = 12345,
                     n_parallel: int = 8, deterministic: Optional[bool] = None,
                     env_kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     per_opp = {}
     for opp in opponents:
-        per_opp[opp] = summarize_matches(play_matches(policy, opp, n_matches, seed, n_parallel, deterministic,
-                                                      env_kwargs))
-    score_opps = [o for o in SCORE_OPPONENTS if o in per_opp] or list(per_opp)
+        per_opp[opponent_label(opp)] = summarize_matches(play_matches(policy, opp, n_matches, seed, n_parallel,
+                                                                      deterministic, env_kwargs))
+    score_opps = [o for o in per_opp if o in SCORE_OPPONENTS or o.startswith("agent:")] or list(per_opp)
     overall = {
         "mean_match_win_rate": float(np.mean([v["match_win_rate"] for v in per_opp.values()])),
         "mean_round_win_rate": float(np.mean([v["round_win_rate"] for v in per_opp.values()])),
@@ -229,7 +242,9 @@ def write_report(named: Dict[str, Dict[str, Any]], out_dir: Path, title: str = "
              f"Wilson interval on the match win rate.", "",
              "## Results", "", markdown_table(named, MAIN_COLUMNS), "",
              "## Play style", "", markdown_table(named, STYLE_COLUMNS), "",
-             "## Overall", "", "| policy | mean match win | mean round win | score (vs CPU) |", "|---|---|---|---|"]
+             "## Overall", "",
+             "Score = mean match win rate against " + ", ".join(any_res["overall"]["score_opponents"]) + ".", "",
+             "| policy | mean match win | mean round win | score |", "|---|---|---|---|"]
     for name, res in named.items():
         o = res["overall"]
         lines.append(f"| {name} | {o['mean_match_win_rate']:.0%} | {o['mean_round_win_rate']:.0%} | {o['score']:.3f} |")

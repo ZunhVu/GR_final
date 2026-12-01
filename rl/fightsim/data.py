@@ -121,8 +121,10 @@ STAB = AttackData(
 LOW_STAB = AttackData(
     name="low stab", height=LOW, startup_ticks=5, active_ticks=2, recovery_ticks=7,
     hitbox_offset=(0.105, 0.1), hitbox_size=(0.1, 0.1),
+    extra_hurtbox_offset=(0.1, 0.09), extra_hurtbox_size=(0.08, 0.06),   # the low sword arm (since 29 Nov 2026)
+    extra_hurtbox_start_tick=0, extra_hurtbox_end_tick=0,
     forward_move=0.0, move_start_tick=1, move_end_tick=0,
-    damage=4, chip_damage=1, hit_stun_ticks=13, block_stun_ticks=8,
+    damage=3, chip_damage=1, hit_stun_ticks=13, block_stun_ticks=8,   # 4 until 1 Dec 2026 (see MYRMILLO_FREEZE_V1)
     hit_pushback=0.02, block_pushback=0.04, can_follow_up=True, knockdown=False,
     counter_damage_multiplier=1.1, counter_hit_bonus_stun=4,
     punish_damage_multiplier=2.0, punish_counter_bonus_stun=8,
@@ -147,6 +149,14 @@ MYRMILLO = CharacterData(
     follow_up_window_ticks=8, knockdown_fall_ticks=20, knockdown_down_ticks=20, knockdown_get_up_ticks=18,
     scale=1.5, body_width=0.15,
 )
+
+# Earlier versions of Myrmillo, only for replaying match logs recorded with them (rl/tests/parity.py).
+# Training uses MYRMILLO / the asset.
+#   FREEZE_V1  "freeze the game" commit d60018fc (25 Nov): low stab 4 damage, no extended hurtbox   (dataHash f1f5ed53)
+#   AGENTS_V1  "first agents" commit 48ef8939 (29 Nov): low stab 4 damage, with the extended hurtbox (dataHash 1911dded)
+MYRMILLO_AGENTS_V1 = replace(MYRMILLO, crouch_attacks=(replace(LOW_STAB, damage=4),))
+MYRMILLO_FREEZE_V1 = replace(MYRMILLO, crouch_attacks=(replace(LOW_STAB, damage=4, extra_hurtbox_offset=(0.0, 0.0),
+                                                               extra_hurtbox_size=(0.0, 0.0)),))
 
 DEFAULT_STAGE = Stage()
 

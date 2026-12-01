@@ -146,10 +146,11 @@ class EpisodeMonitor:
 # --------------------------------------------------------------------------------------------- curriculum
 
 class Curriculum:
-    """config/fighter.yaml: the stage goes up once the smoothed episode reward passes the lesson threshold."""
+    """config/fighter.yaml: the stage goes up once the smoothed episode reward passes the lesson threshold.
+    Stages: 0 idle dummy, 1 block/attack dummy, 2 random-style CPU, 3 self-play (+ the scripted opponents)."""
 
-    def __init__(self, thresholds=(1.5, 0.8), min_lesson_length=(200, 500),
-                 round_seconds=(30.0, 45.0, 100.0), window: int = 100, enabled: bool = True):
+    def __init__(self, thresholds=(1.5, 0.8, 1.0), min_lesson_length=(200, 500, 500),
+                 round_seconds=(30.0, 45.0, 100.0, 100.0), window: int = 100, enabled: bool = True):
         self.thresholds = list(thresholds)
         self.min_lesson = list(min_lesson_length)
         self.round_seconds = list(round_seconds)
@@ -189,7 +190,7 @@ class Curriculum:
 
 
 def apply_curriculum(envs: gym.vector.VectorEnv, cur: Curriculum) -> None:
-    stage = min(cur.stage, 2)
+    stage = min(cur.stage, len(cur.round_seconds) - 1)
     envs.call("set_curriculum", stage, cur.round_seconds[stage])
 
 

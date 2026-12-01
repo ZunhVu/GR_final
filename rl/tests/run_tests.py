@@ -262,6 +262,115 @@ def match_episode_mode():
     assert st["match_winner"] == 1 and st["rounds_won"] == 2, st
 
 
+@test
+def draw_rewards_time_out_and_double_ko():
+    from fightenv import FightingEnv
+    env = FightingEnv(opponent="dummy_idle", round_seconds=2)
+    env.reset(seed=0)
+    total, done, st = 0.0, False, None
+    while not done:                                   # nobody moves: a draw by time-out
+        _, r, t, tr, info = env.step(np.array([0, 0, 0]))
+        total += r
+        done = t or tr
+        st = info.get("episode_stats")
+    assert st["round_winner"] == -1 and st["time_draws"] == 1 and abs(total + 0.5) < 1e-9, (total, st)
+    env = FightingEnv(opponent="dummy_idle", round_seconds=2)
+    env.reset(seed=0)
+    env.me.health.current = env.opp.health.current = 0   # both K.O. on the same tick
+    _, r, t, _, info = env.step(np.array([0, 0, 0]))
+    st = info["episode_stats"]
+    assert t and st["double_kos"] == 1 and r == 0.0, (r, st)
+
+
+@test
+def block_dummy_counters_after_blocked_follow_up():
+    from fightsim import BLOCKED, COUNTER, NORMAL, PUNISH_COUNTER
+    m, hits = close_match()
+    a, b = m.fighters
+    # P1: stab (blocked), then the follow-up as soon as it opens (blocked too), then nothing
+    a.controller = Fixed(*([Command(attack=0)] + [Command(follow_up=True)] * 14 + [Command()]))
+    b.controller = TrainingDummy("block", seed=1, counter_chance=0.0, counter_follow_up_chance=1.0)
+    for _ in range(90):
+        m.step()
+    by_b = [h for h in hits if h[1] == b.name]
+    assert [h[3] for h in hits if h[1] == a.name] == [BLOCKED, BLOCKED], hits
+    assert by_b and by_b[0][3] in (NORMAL, COUNTER, PUNISH_COUNTER), hits   # the dummy punished the follow-up
+    assert by_b[0][3] == PUNISH_COUNTER, hits                                # it hit during the recovery
+    # without the follow-up (counter_chance 0) the dummy only blocks
+    m, hits = close_match()
+    a, b = m.fighters
+    a.controller = Fixed(Command(attack=0), *([Command()] * 80))
+    b.controller = TrainingDummy("block", seed=1, counter_chance=0.0, counter_follow_up_chance=1.0)
+    for _ in range(90):
+        m.step()
+    assert [h[1] for h in hits] == [a.name], hits
+
+
+@test
+def self_play_opponent_sees_its_own_side():
+    import torch
+    from agents.cleanrl_ppo import Agent
+    from agents.selfplay import FrozenPolicy, freeze
+    from fightenv import FightingEnv, PolicyController
+
+    class Recorder:                                  # a "network" that walks in and attacks, and records what it saw
+        name = "rec"
+
+        def __init__(self):
+            self.seen = []
+
+        def act_one(self, obs, mask, rng):
+            self.seen.append(obs.copy())
+            return tuple(int(v) for v in walk_in_and_attack(obs))
+
+    rec = Recorder()
+    env = FightingEnv(opponent="policy", opponent_policy=rec, round_seconds=20)
+    obs, _ = env.reset(seed=0)
+    assert isinstance(env.opp.controller, PolicyController)
+    first = None
+    done = False
+    while not done:
+        if first is None:
+            first = obs.copy()
+        obs, r, t, tr, info = env.step(np.array([0, 0, 0]))   # the agent stands still
+        done = t or tr
+    st = info["episode_stats"]
+    assert st["round_winner"] == 0 and st["damage_taken"] == 100, st   # the policy opponent won the round
+    assert np.allclose(rec.seen[0], first), "at the start both sides see the same (mirrored) situation"
+
+    # the numpy copy acts like the torch network
+    from agents.cleanrl_ppo import Args, PPOPolicy
+    pol = PPOPolicy(Args(hidden_size=32), torch.device("cpu"))
+    fz = freeze(pol, "x")
+    x = np.random.default_rng(0).standard_normal((5, 47)).astype(np.float32)
+    with torch.no_grad():
+        ref = pol.agent.actor(torch.as_tensor(x)).numpy()
+    assert np.allclose(fz.forward(x), ref, atol=1e-5)
+    assert isinstance(fz, FrozenPolicy)
+
+
+@test
+def curriculum_stage_3_uses_the_snapshot_pool():
+    from fightenv import FightingEnv
+
+    class Still:
+        name = "still"
+
+        def act_one(self, obs, mask, rng):
+            return 0, 0, 0
+
+    env = FightingEnv(opponent="curriculum", curriculum_stage=3, self_play_share=1.0, round_seconds=5)
+    env.reset(seed=0)
+    assert env.opponent_name in ("dummy_idle", "dummy_block", "dummy_attack", "cpu_random"), \
+        "an empty pool falls back to the scripted opponents"
+    env.set_self_play_pool([Still(), Still()], latest_share=0.5)
+    names = set()
+    for k in range(30):
+        env.reset(seed=k)
+        names.add(env.opponent_name)
+    assert names == {"self_latest", "self_past"}, names
+
+
 # ----------------------------------------------------------------------------- algorithms
 
 @test

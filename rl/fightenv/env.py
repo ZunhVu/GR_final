@@ -8,12 +8,19 @@ MDP (same as the Unity agent, see Assets/Scripts/FighterAgent.cs):
                (info["action_mask"], 3+2+3 booleans; info["flat_action_mask"] for the 18 joint actions)
   observation  47 numbers in [-1, 1], seen from the agent's side (+ = toward the opponent):
                time + health (3), distances + reach (5), both fighters (2 x 14), follow-up (4), opponent profile (7)
-  reward       + damage dealt / max health, - damage taken / max health, +1 round win, -1 round loss
-               (optional knockdown bonus)
+  reward       + damage dealt / max health, - damage taken / max health, +1 round win, -1 round loss,
+               -0.5 for a draw by time-out (equal health), 0 for a double K.O. (optional knockdown bonus)
 
-Opponents: "dummy_idle", "dummy_block", "dummy_attack", "cpu" (baseline ScriptedCPU), "cpu_random" (new random
-CPU style every round), "random", or "curriculum" (MatchSetup.ChooseOpponent: stage 0 idle dummy, 1 block/attack
-dummy, 2 random CPU, sometimes an earlier stage). The trainer moves the curriculum with set_curriculum().
+Opponents: "dummy_idle", "dummy_block" (guards, then attacks back after blocking: always after a blocked follow-up),
+"dummy_attack", "cpu" (baseline ScriptedCPU), "cpu_random" (new random CPU style every round), "random",
+"self_play" (frozen snapshots of the agent itself, set by the trainer with set_self_play_pool), "policy" (one fixed
+network, `opponent_policy`, e.g. another trained agent in evaluation) or "curriculum": stage 0 idle dummy, 1
+block/attack dummy, 2 random CPU, 3 self-play (self_play_share of the rounds against the snapshot pool, the rest
+against the scripted opponents of stages 0-2), sometimes an earlier stage. The trainer moves the curriculum with
+set_curriculum().
+
+A policy opponent sees the game exactly like the agent (its own 47 observations, opponent profile, decisions every
+`decision_period` ticks, held in between): it is an AgentController whose decisions come from a network.
 """
 from __future__ import annotations
 
@@ -31,13 +38,16 @@ from fightsim.profile import COUNT as PROFILE_COUNT
 
 FIGHTER_OBS = 14
 OBS_SIZE = 3 + 5 + 2 * FIGHTER_OBS + 4 + PROFILE_COUNT   # 47, = FighterAgent.ObservationSize
-BRANCHES = (3, 2, 3)
+BRANCHES = (3, 2, 3) #3 for move options, 2 for crouch options, 3 for attack options
 MOVE_STAY, MOVE_FORWARD, MOVE_BACK = 0, 1, 2
 ATTACK_NONE, ATTACK_PRESS, ATTACK_FOLLOW_UP = 0, 1, 2
 N_FLAT = BRANCHES[0] * BRANCHES[1] * BRANCHES[2]          # 18 joint actions (for DQN)
 
-OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "random", "curriculum")
-CURRICULUM_ROUND_SECONDS = (30.0, 45.0, 100.0)            # config/fighter.yaml round_seconds per stage
+OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "random", "self_play", "policy",
+             "curriculum")
+CURRICULUM_ROUND_SECONDS = (30.0, 45.0, 100.0, 100.0)     # config/fighter.yaml round_seconds per stage (+ self-play)
+SELF_PLAY_STAGE = 3
+SCRIPTED_STAGE_WEIGHTS = (0.1, 0.4, 0.5)                  # stage 3: which scripted lesson the non-self-play rounds use
 
 
 def flat_to_branches(a: int):
@@ -94,12 +104,28 @@ class AgentController:
         return cmd
 
 
+class PolicyController(AgentController):
+    """A network playing a fighter like the agent does. `policy.act_one(obs, branch_mask, rng) -> (move, crouch,
+    attack)`; the env calls decide() at every decision step."""
+
+    def __init__(self, policy, move_set: str = "three"):
+        super().__init__(move_set)
+        self.policy = policy
+
+    def decide(self, me: Fighter, obs: np.ndarray, mask: np.ndarray, rng: np.random.Generator) -> None:
+        move, crouch, attack = self.policy.act_one(obs, mask, rng)
+        if attack == ATTACK_FOLLOW_UP and not mask[5 + ATTACK_FOLLOW_UP]:
+            attack = ATTACK_NONE
+        self.set_action(me, move, crouch, attack)
+
+
 class EpisodeStats:
     """What happened in one episode, from the agent's side (for logs and evaluation)."""
     KEYS = ("damage_dealt", "damage_taken", "hits", "counter_hits", "punish_counters", "attacks_blocked",
             "hits_taken", "blocks", "knockdowns", "knocked_down", "attacks_started", "attacks_connected",
             "low_attacks", "follow_ups", "fu_chances_hit", "fu_used_hit", "fu_chances_block", "fu_used_block",
-            "rounds_won", "rounds_lost", "rounds_drawn", "ko_wins", "time_wins", "ticks", "decisions")
+            "rounds_won", "rounds_lost", "rounds_drawn", "ko_wins", "time_wins", "time_draws", "double_kos",
+            "ticks", "decisions")
 
     def __init__(self) -> None:
         for k in self.KEYS:
@@ -116,9 +142,12 @@ class FightingEnv(gym.Env):
                  episode: str = "round", move_set: str = "three", observe_profile: bool = True,
                  reset_profile_each_round: bool = True, damage_dealt_reward: float = 1.0,
                  damage_taken_penalty: float = 1.0, win_reward: float = 1.0, loss_penalty: float = 1.0,
-                 knockdown_bonus: float = 0.0, agent_side: str = "p1", curriculum_stage: int = 0,
+                 knockdown_bonus: float = 0.0, timeout_draw_reward: float = -0.5, double_ko_reward: float = 0.0,
+                 agent_side: str = "p1", curriculum_stage: int = 0,
                  earlier_stage_chance: float = 0.1, curriculum_round_seconds=CURRICULUM_ROUND_SECONDS,
-                 random_start: float = 0.0, render_mode: Optional[str] = None):
+                 random_start: float = 0.0, self_play_share: float = 0.7, self_play_latest_share: float = 0.5,
+                 opponent_policy=None, dummy_counter_chance: float = 0.5, dummy_counter_follow_up_chance: float = 1.0,
+                 render_mode: Optional[str] = None):
         super().__init__()
         if opponent not in OPPONENTS:
             raise ValueError(f"opponent must be one of {OPPONENTS}, got {opponent!r}")
@@ -131,7 +160,7 @@ class FightingEnv(gym.Env):
         self.observe_profile = observe_profile
         self.reset_profile_each_round = reset_profile_each_round
         self.rw = dict(dealt=damage_dealt_reward, taken=damage_taken_penalty, win=win_reward, loss=loss_penalty,
-                       knockdown=knockdown_bonus)
+                       knockdown=knockdown_bonus, time_draw=timeout_draw_reward, double_ko=double_ko_reward)
         self.agent_side = agent_side
         self.curriculum_stage = int(curriculum_stage)
         self.earlier_stage_chance = earlier_stage_chance
@@ -139,6 +168,14 @@ class FightingEnv(gym.Env):
         # Chance that a round starts from random positions instead of the spawn points (training only: it shows the
         # agent close-range and corner situations early, without changing the reward)
         self.random_start = float(random_start)
+        # Self-play: the snapshot pool (newest last), how often a stage-3 round is self-play, how often the newest
+        self.self_play_pool: List[Any] = []
+        self.self_play_share = float(self_play_share)
+        self.self_play_latest_share = float(self_play_latest_share)
+        self.opponent_policy = opponent_policy
+        self.dummy_counter = (float(dummy_counter_chance), float(dummy_counter_follow_up_chance))
+        if opponent == "policy" and opponent_policy is None:
+            raise ValueError('opponent="policy" needs opponent_policy')
         self.render_mode = render_mode
 
         self.observation_space = spaces.Box(-1.0, 1.0, shape=(OBS_SIZE,), dtype=np.float32)
@@ -171,6 +208,12 @@ class FightingEnv(gym.Env):
     def set_agent_override(self, controller) -> None:
         self.agent_override = controller
 
+    def set_self_play_pool(self, pool: List[Any], latest_share: Optional[float] = None) -> None:
+        """Frozen policies (oldest first). Takes effect from the next round."""
+        self.self_play_pool = list(pool)
+        if latest_share is not None:
+            self.self_play_latest_share = float(latest_share)
+
     # ------------------------------------------------------------------ opponents
     def _seed_int(self) -> int:
         return int(self.np_random.integers(0, 2**31 - 1))
@@ -181,7 +224,7 @@ class FightingEnv(gym.Env):
             seed = self._seed_int()
             c = {
                 "dummy_idle": lambda: TrainingDummy(DUMMY_IDLE, seed),
-                "dummy_block": lambda: TrainingDummy(DUMMY_BLOCK, seed),
+                "dummy_block": lambda: TrainingDummy(DUMMY_BLOCK, seed, *self.dummy_counter),
                 "dummy_attack": lambda: TrainingDummy(DUMMY_ATTACK, seed),
                 "cpu": lambda: ScriptedCPU(seed=seed),
                 "cpu_random": lambda: ScriptedCPU(seed=seed, randomize_each_round=True),
@@ -190,25 +233,52 @@ class FightingEnv(gym.Env):
             self._opponents[name] = c
         return c
 
+    def _scripted_for_stage(self, stage: int) -> str:
+        if stage == 0:
+            return "dummy_idle"
+        if stage == 1:
+            return "dummy_block" if self.np_random.random() < 0.5 else "dummy_attack"
+        return "cpu_random"
+
+    def _self_play_controller(self):
+        """A snapshot from the pool: the newest with self_play_latest_share, otherwise an older one (uniform)."""
+        pool = self.self_play_pool
+        if not pool:
+            return None, ""
+        if len(pool) == 1 or self.np_random.random() < self.self_play_latest_share:
+            return PolicyController(pool[-1], self.move_set), "self_latest"
+        return PolicyController(pool[int(self.np_random.integers(0, len(pool) - 1))], self.move_set), "self_past"
+
     def _choose_opponent(self) -> None:
         """At every round start (MatchSetup.OnRoundStarted / ChooseOpponent)."""
         seconds = self.base_round_seconds
+        ctrl, name = None, ""
         if self.opponent_spec == "curriculum":
-            stage = max(0, min(2, self.curriculum_stage))
-            seconds = self.curriculum_round_seconds[stage]
-            if stage > 0 and self.np_random.random() < self.earlier_stage_chance:
-                stage = int(self.np_random.integers(0, stage))
-            if stage == 0:
-                name = "dummy_idle"
-            elif stage == 1:
-                name = "dummy_block" if self.np_random.random() < 0.5 else "dummy_attack"
+            stage = max(0, min(SELF_PLAY_STAGE, self.curriculum_stage))
+            seconds = self.curriculum_round_seconds[min(stage, len(self.curriculum_round_seconds) - 1)]
+            if stage == SELF_PLAY_STAGE:
+                if self.np_random.random() < self.self_play_share:
+                    ctrl, name = self._self_play_controller()
+                if ctrl is None:
+                    lesson = int(self.np_random.choice(len(SCRIPTED_STAGE_WEIGHTS), p=SCRIPTED_STAGE_WEIGHTS))
+                    name = self._scripted_for_stage(lesson)
             else:
+                if stage > 0 and self.np_random.random() < self.earlier_stage_chance:
+                    stage = int(self.np_random.integers(0, stage))
+                name = self._scripted_for_stage(stage)
+        elif self.opponent_spec == "self_play":
+            ctrl, name = self._self_play_controller()
+            if ctrl is None:
                 name = "cpu_random"
+        elif self.opponent_spec == "policy":
+            ctrl = PolicyController(self.opponent_policy, self.move_set)
+            name = "policy:" + str(getattr(self.opponent_policy, "name", "?"))
         else:
             name = self.opponent_spec
-        ctrl = self._opponent(name)
-        if hasattr(ctrl, "reset"):
-            ctrl.reset()
+        if ctrl is None:
+            ctrl = self._opponent(name)
+            if hasattr(ctrl, "reset"):
+                ctrl.reset()
         self.opp.controller = ctrl
         self.opponent_name = name
         self.match.round_seconds = seconds
@@ -216,10 +286,15 @@ class FightingEnv(gym.Env):
     # ------------------------------------------------------------------ events
     def _make_hit_received(self, f: Fighter):
         def cb(hit_type: int, atk) -> None:
+            oc = self._policy_opponent()
             if f is self.opp:
                 self.agent_ctrl.profile.on_we_hit_them(hit_type, self.opp)
+                if oc is not None:
+                    oc.profile.on_they_hit_us()
             else:
                 self.agent_ctrl.profile.on_they_hit_us()
+                if oc is not None:
+                    oc.profile.on_we_hit_them(hit_type, self.me)
         return cb
 
     def _on_hit(self, h, hit_type: int, damage: int) -> None:
@@ -278,7 +353,15 @@ class FightingEnv(gym.Env):
         if self.reset_profile_each_round:
             self.agent_ctrl.profile.reset(self.opp)
         self.agent_ctrl.clear(self.me)
+        oc = self._policy_opponent()
+        if oc is not None:
+            oc.profile.reset(self.me)
+            oc.clear(self.opp)
         self._round_winner = None
+
+    def _policy_opponent(self) -> Optional[PolicyController]:
+        c = self.opp.controller
+        return c if isinstance(c, PolicyController) else None
 
     def _random_positions(self) -> None:
         a, b = self.match.fighters
@@ -298,6 +381,10 @@ class FightingEnv(gym.Env):
         if attack == ATTACK_FOLLOW_UP and not self._follow_up_ok():
             attack = ATTACK_NONE        # masked action: treat as "no attack"
         self.agent_ctrl.set_action(self.me, move, crouch, attack)
+        oc = self._policy_opponent()
+        if oc is not None:   # the network opponent decides on the same tick, from its own side
+            oc.decide(self.opp, self._observe_for(self.opp, self.me, oc.profile),
+                      self._branch_mask(self.opp), self.np_random)
         self._step_reward = 0.0
         self._steps += 1
         self.stats.decisions += 1
@@ -330,7 +417,11 @@ class FightingEnv(gym.Env):
         s = self.stats
         if winner == -1:
             s.rounds_drawn += 1
-            return 0.0
+            if self.match.last_round_reason == "TIME":   # both alive with the same health
+                s.time_draws += 1
+                return self.rw["time_draw"]
+            s.double_kos += 1
+            return self.rw["double_ko"]
         if winner == me:
             s.rounds_won += 1
             if self.match.last_round_reason == "TIME":
@@ -382,10 +473,13 @@ class FightingEnv(gym.Env):
     def _follow_up_ok(self) -> bool:
         return self.move_set == "three" and self.me.follow_up_available
 
-    def action_mask(self) -> np.ndarray:
+    def _branch_mask(self, f: Fighter) -> np.ndarray:
         m = np.ones(sum(BRANCHES), dtype=bool)
-        m[5 + ATTACK_FOLLOW_UP] = self._follow_up_ok()
+        m[5 + ATTACK_FOLLOW_UP] = self.move_set == "three" and f.follow_up_available
         return m
+
+    def action_mask(self) -> np.ndarray:
+        return self._branch_mask(self.me)
 
     def _info(self) -> Dict[str, Any]:
         mask = self.action_mask()
@@ -393,7 +487,10 @@ class FightingEnv(gym.Env):
 
     # ------------------------------------------------------------------ observations (FighterAgent.CollectObservations)
     def _observe(self) -> np.ndarray:
-        me, opp, m = self.me, self.opp, self.match
+        return self._observe_for(self.me, self.opp, self.agent_ctrl.profile)
+
+    def _observe_for(self, me: Fighter, opp: Fighter, profile: OpponentProfile) -> np.ndarray:
+        m = self.match
         o: List[float] = []
         dx = opp.x - me.x
         toward = 1.0 if dx > 0 else -1.0 if dx < 0 else (1.0 if me.facing_right else -1.0)
@@ -419,7 +516,7 @@ class FightingEnv(gym.Env):
         o.append(me.follow_up_ticks / window)
         o.append(float(opp.follow_up_available))
 
-        o += self.agent_ctrl.profile.values(self.observe_profile)
+        o += profile.values(self.observe_profile)
         return np.asarray(o, dtype=np.float32)
 
     def render(self):

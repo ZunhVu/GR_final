@@ -5,7 +5,8 @@ A 2D one-on-one fighting game made in Unity, built for the bachelor thesis
 
 The game has the core features of a traditional fighting game: walking, attacks with frame data,
 blocking, hitstun, blockstun, health and rounds. It also has a rule-based **scripted CPU**, which is
-the baseline and the training partner for an **RL agent** trained with Unity ML-Agents.
+the baseline for the **RL agents**: PPO and DQN, trained in Python on a tick-for-tick copy of the game (`rl/`) and
+playable in the game as opponents.
 
 ---
 
@@ -15,7 +16,7 @@ the baseline and the training partner for an **RL agent** trained with Unity ML-
 |---|---|
 | Movement, facing, stage walls | Done |
 | Body collision (fighters can't pass through each other, the faster one pushes) | Done |
-| Attack with startup / active / recovery frame data | Done (1 attack: Stab) |
+| Attack with startup / active / recovery frame data | Done (3 attacks: Stab, Low Stab, Heavy Slash follow-up) |
 | Blocking, chip damage, hitstun, blockstun, pushback | Done |
 | Counter hit and punish counter | Done |
 | Corner pushback (attacker is pushed when the defender is cornered) | Done |
@@ -28,11 +29,13 @@ the baseline and the training partner for an **RL agent** trained with Unity ML-
 | Palette swap for mirror matches | Done |
 | Menu → Character Select → Fight scene flow | Done |
 | Two modes: **Versus** (against the scripted CPU) and **Training** (against the Dummy: no timer, health refills) | Done |
-| Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done (the low attack needs its data and animation) |
-| Target combo (follow-up), knockdown | Done (code; the follow-up and knockdown animations still need drawing) |
+| Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done |
+| Target combo (follow-up), knockdown | Done (the knockdown animation still needs drawing) |
 | Match logs (setup + every input + events + stats, enough to replay a match) | Done (the replay player itself isn't written yet) |
-| ML-Agents agent (FighterAgent, opponent profile, curriculum, several arenas, config) | Done (code); training scene and runs next |
-| Training runs, evaluation | Planned |
+| RL agents: PPO and DQN (CleanRL) on a gymnasium env, curriculum, self-play, evaluation, TensorBoard (`rl/`) | Done |
+| Training runs | First runs done (one seed each, see `rl/SELFPLAY_SMOKE_TEST_REPORT.md`); longer runs with more seeds next |
+| Trained agents in the game (PPO / DQN controller for either side, Inference Engine) | Done |
+| Unity ML-Agents path (`FighterAgent`, Training scene, `config/fighter.yaml`) | Code ready, not used: training runs in Python instead |
 
 ---
 
@@ -40,7 +43,8 @@ the baseline and the training partner for an **RL agent** trained with Unity ML-
 
 - **Unity 6000.6.3f1** (Unity 6), project set up for **URP 2D**
 - Packages (already in `Packages/manifest.json`): Input System, TextMeshPro, 2D Aseprite Importer
-- Later, for training: the ML-Agents Unity package plus Python with `mlagents` and PyTorch
+- For the agents (also in `Packages/manifest.json`): Inference Engine 2.6 (runs the trained networks) and ML-Agents 4.2
+- For training: Python 3.10 with PyTorch, gymnasium and TensorBoard (`rl/requirements.txt`; the `mlagents` conda env has them)
 
 ## Getting started
 
@@ -99,7 +103,9 @@ The game runs on a fixed tick of **1/60 s**. All timing is counted in ticks (1 t
 Each attack has three phases, set per attack in its `CharacterData`:
 
 ```
-Stab:  startup 4 | active 3 | recovery 7   (14 ticks total)
+Stab:          startup 6 | active 3 | recovery 9    (18 ticks total)   mid, 4 damage
+Low Stab:      startup 5 | active 2 | recovery 7    (14 ticks total)   low, 3 damage
+Heavy Slash:   startup 4 | active 3 | recovery 20   (27 ticks total)   follow-up, 15 damage, knockdown
 ```
 
 - **Startup**: winding up, no hitbox yet
@@ -177,7 +183,7 @@ The current state is shown in the top-left corner.
 |---|---|---|---|
 | **1** | **Idle** | Stands still | Testing damage and combos |
 | **2** | **Attack** | Stands still and attacks again as soon as it can | Testing counter hits, trades and punishes |
-| **3** | **Block** | **Guards in place** (no walking back), crouching against lows, so every attack is blocked | Testing blockstun, chip damage and frame advantage on block |
+| **3** | **Block** | **Guards in place** (no walking back), crouching against lows, so every attack is blocked. Then **attacks back** when blockstun ends: 50% of the time after a blocked attack, always after a blocked follow-up | Testing blockstun, chip damage, frame advantage on block, and whether your attacks are safe |
 
 ### CPU (`ScriptedCPU`)
 The rule-based AI and the baseline for the RL agent. Every 8 ticks it decides: block if a nearby attack is in startup
@@ -201,6 +207,11 @@ Assets/
   Animations/      Animator controllers and clips
   Sprites/         Characters (Aseprite files), stage and UI art
   Input Systems/   PlayerInput.inputactions (Walk, Attack)
+  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game) + the v1 agents
+  Editor/          NeuralOpponentChecks (Tools > Fighting Game menu)
+rl/                RL training and evaluation in Python (see rl/README.md)
+config/            fighter.yaml: ML-Agents trainer config (Unity path, not used so far)
+MatchLogs/         recorded matches (MatchRecorder)
 ```
 
 ## Architecture
@@ -222,7 +233,8 @@ Controllers (IFighterController → FighterCommand { moveX, attack, crouch, guar
   PlayerController : keyboard input + 6-tick buffer
   TrainingDummy    : fixed Idle / Attack / Block behaviour for testing
   ScriptedCPU      : rule-based CPU
-  (planned) FighterAgent : ML-Agents policy
+  NeuralOpponent   : a trained PPO / DQN network (Assets/Resources/Models/*.onnx), run by the Inference Engine
+  FighterAgent     : the same MDP as an ML-Agents agent (for training inside Unity; not used so far)
 ```
 
 ### One tick
@@ -275,35 +287,50 @@ The game is capped at 60 fps (`FrameRateLock`, no setup needed).
 
 ## Training the agent
 
-**Python:** the conda environment `mlagents` (`D:\Setup\anaconda\miniconda\envs\mlagents`: Python 3.10, mlagents 1.2, PyTorch). **Unity:** ML-Agents 4.2.
+The agents are trained **in Python, without Unity**: the game's rules are ported to Python tick for tick
+(`rl/fightsim/`, checked against matches recorded in Unity), wrapped as a gymnasium environment, and trained with
+CleanRL's PPO and DQN. Everything (setup, the MDP, training, evaluation, exporting) is in **[rl/README.md](rl/README.md)**.
 
-### Training scene (one arena, then duplicate it)
-1. Make a scene **Training** with the stage walls, two spawn points, a **RoundManager** and a **MatchSetup** (as in FightingScene, no UI needed).
-2. Add an empty object **Agent** with **FighterAgent** (Behavior Parameters and Decision Requester come with it). Leave Behavior Type on **Default**.
-3. **MatchSetup:** default P1 / P2 = Myrmillo, **P1 Agent** = Agent, tick **Agent Training Arena** and **Curriculum Opponent**.
-4. Put the walls, spawns, RoundManager, MatchSetup and Agent under one parent **Arena**, then duplicate it 8–16 times, moved apart (e.g. 10 units in x), so the arenas don't overlap.
-
-### Run
-```
+```powershell
 conda activate mlagents
-cd D:\Code\GR_final
-mlagents-learn config\fighter.yaml --run-id=three_moves_v1 --time-scale=20
+python rl/train.py --algo ppo --total-steps 2000000 --run-name my_ppo --async-envs
+python rl/train.py --algo dqn --total-steps 1500000 --run-name my_dqn --device cpu
+python rl/tensorboard_launch.py --logdir rl/runs
+python rl/export_onnx.py --checkpoint rl/runs/my_ppo/checkpoints/final.pt --name fighter_ppo
 ```
-Then press **Play** in Unity. Watch progress with `tensorboard --logdir results`. The trained model is `results/<run-id>/Fighter.onnx`.
-The curriculum (`opponent_stage`) moves from dummy Idle → dummy Block / Attack → random-style CPU as the reward rises.
 
-**1-move agent:** set **Move Set = One Move** on every FighterAgent and use another run id (e.g. `one_move_v1`).
+In short:
+
+- **MDP:** the agent decides every 4 ticks between move (stay / forward / back = block) × crouch × attack (none /
+  attack / follow-up), sees 47 numbers about both fighters and the opponent's habits, and is rewarded for damage
+  dealt and taken, +1 / −1 for winning / losing a round, −0.5 for a draw by time-out.
+- **Opponents:** a curriculum from the idle dummy, through the block and attack dummies and the random-style CPU, to
+  **self-play** against earlier copies of itself.
+- **Output:** a log, TensorBoard, checkpoints and an evaluation report per run, in `rl/runs/<run-name>/`.
 
 ### Playing against a trained agent
-In FightingScene, add an Agent object, drag it into **MatchSetup → P1 Agent** (or P2 Agent), set its **Behavior Type = Inference Only**
-and **Model** = the `.onnx` file. The MatchRecorder logs its matches like any other (controller `FighterAgent`).
+
+Play → **Versus** → pick both fighters, then use the button under each side to choose **Player**, **Scripted CPU**,
+**PPO agent** or **DQN agent** (only one side can be the Player; with no Player you watch two AIs). The game loads
+`Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx`, which `rl/export_onnx.py` writes. To use another
+model, drag it into **MatchSetup → PPO Model / DQN Model**. **Tools > Fighting Game > Check Neural Opponent Models**
+checks that Unity's outputs equal PyTorch's.
+
+### The ML-Agents path (not used)
+
+`FighterAgent` is the same MDP as an ML-Agents agent, so the agent could also be trained inside Unity:
+the **Training** scene with several arenas (MatchSetup → **P1 Agent**, **Agent Training Arena**, **Curriculum
+Opponent**), then `mlagents-learn configighter.yaml --run-id=<id> --time-scale=20` and Play. It has not been run:
+training in Python needs no Unity Editor, and self-play, the evaluation tools and the reference agents only exist in
+`rl/`.
 
 ## Roadmap
 
-1. **Moves:** the low attack's data and animation, then a target combo (Stab / Low → follow-up) that causes a knockdown
-2. **ML-Agents:** install the package, write `FighterAgent` (observations, actions, rewards), build a
-   training scene without menus, support several arenas at once, switch off logging for training
-3. **Experiments:** train a 1-move agent and a 3-move agent against the scripted CPU, then compare win rates over fixed seeds
+1. **Moves:** the knockdown animation
+2. **Agents:** longer training runs with several seeds; league play (PPO and DQN training against each other);
+   compare a 1-move and a 3-move agent, and PPO and DQN, over fixed seeds
+3. **Play tests:** human players against the agents in the game
+4. **Replay player** for the match logs
 
 ## Known limitations
 

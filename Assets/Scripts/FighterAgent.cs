@@ -13,7 +13,8 @@ using UnityEngine.InputSystem;
 //   Actions      = 3 branches: move (stay / forward / back), crouch (no / yes), attack (none / attack / follow-up)
 //   Observations = ObservationSize numbers: time and health, distances, both fighters' state, the follow-up,
 //                  and the opponent's habits (OpponentProfile, the "short-term memory")
-//   Rewards      = + damage dealt, - damage taken (as a share of max health), +1 win / -1 loss at the end of the round
+//   Rewards      = + damage dealt, - damage taken (as a share of max health), +1 win / -1 loss at the end of the round,
+//                  -0.5 for a draw by time-out (same health), 0 for a double K.O.
 //
 // Put it on its own GameObject (not the fighter prefab). MatchSetup gives it its fighter through Bind().
 // The Behavior Parameters (observation size, action branches) are filled in by code, so they always match.
@@ -52,6 +53,10 @@ public class FighterAgent : Agent, IFighterController
     [SerializeField] private float damageTakenPenalty = 1f;
     [SerializeField] private float winReward = 1f;
     [SerializeField] private float lossPenalty = 1f;
+    [Tooltip("Reward for a round drawn by time-out (both alive, same health). Negative: waiting it out is not a result")]
+    [SerializeField] private float timeoutDrawReward = -0.5f;
+    [Tooltip("Reward for a round drawn by a double K.O.")]
+    [SerializeField] private float doubleKOReward = 0f;
     [Tooltip("Small extra reward for knocking the opponent down (0 = off). Only if the agent never discovers the follow-up")]
     [SerializeField] private float knockdownBonus = 0f;
 
@@ -229,7 +234,9 @@ public class FighterAgent : Agent, IFighterController
     private void OnRoundEnded(int winner)
     {
         int me = IndexInRound();
-        if (winner >= 0 && me >= 0) AddReward(winner == me ? winReward : -lossPenalty);   // draw: nothing
+        if (winner >= 0 && me >= 0) AddReward(winner == me ? winReward : -lossPenalty);
+        else if (winner == -1 && me >= 0)
+            AddReward(roundManager != null && roundManager.LastRoundReason == "TIME" ? timeoutDrawReward : doubleKOReward);
         EndEpisode();
     }
 

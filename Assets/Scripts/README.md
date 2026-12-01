@@ -165,7 +165,7 @@ and `OnGUI` shows the current state in the top-left corner.
 |---|---|
 | Idle | nothing |
 | Attack | requests a random standing attack every tick (it comes out as soon as the fighter is free), and always the follow-up when a hit or block allows it |
-| Block | sends `guard` (blocks in place, no walking back) and crouches when the opponent's current attack is a low |
+| Block | sends `guard` (blocks in place, no walking back) and crouches when the opponent's current attack is a low. **Attacks back after blocking:** when blockstun ends it counter-attacks with `counterChance` (50%), or `counterAfterFollowUpChance` (100%) after a blocked follow-up (−12 on block, so the stab punishes it). The counter is the first attack that reaches (the low stab after blocking a low), walking in for up to `counterWindowTicks` (12) when out of reach, with the follow-up if it hits; then it guards again. Set both chances to 0 for the old block-only dummy. `rl/fightsim/controllers.py` has the same logic |
 
 ### `ScriptedCPU.cs`
 Rule-based AI and the RL baseline, set up with `Init(opponent)`. `Decide` runs every `reactionTicks`:
@@ -295,7 +295,7 @@ Put it on its **own GameObject** (with Behavior Parameters and Decision Requeste
 | `moveSet` | **ThreeMoves** (Stab, low stab, follow-up) or **OneMove** (Stab only: attacking always stands up; crouch-blocking still works) |
 | Observations | `FighterObservations.Collect` (47): time left, both health fractions; distance, distance to the wall behind each fighter, "would my Stab / low stab reach"; per fighter (14): can act, crouching, hitstun, blockstun, knocked down, stun left, attack phase (3), attack type (3), attack ticks left, walking toward / away; follow-up (4); `OpponentProfile` (7). All seen from the agent's side (+ = toward the opponent) |
 | `observeOpponentProfile` | Off = the profile observations are 0 (for the "with vs without reading the opponent" comparison) |
-| Rewards | `+ damage dealt / max health`, `- damage taken / max health`, `+1` win / `-1` loss (`winReward`, `lossPenalty`), optional `knockdownBonus` |
+| Rewards | `+ damage dealt / max health`, `- damage taken / max health`, `+1` win / `-1` loss (`winReward`, `lossPenalty`), `-0.5` for a draw by time-out (`timeoutDrawReward`), `0` for a double K.O. (`doubleKOReward`), optional `knockdownBonus` |
 | `Heuristic` | Behavior Type **Heuristic Only**: play the agent yourself with A / D / S / J to test the setup |
 
 ### `FighterObservations.cs` (static)
@@ -312,8 +312,9 @@ held until it comes out. Observations come from `FighterObservations`, including
   (`samplePolicy`, as in training and evaluation) or the most likely one.
 - **DQN:** the joint action with the highest of the 18 Q values; an unavailable follow-up is played as "no attack".
 
-Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx`, written by `rl/export_onnx.py` (input `obs` [1, 47];
-output `logits` [1, 8] or `q_values` [1, 18]). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
+Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the self-play v2 agents), written by
+`rl/export_onnx.py` (input `obs` [1, 47]; output `logits` [1, 8] or `q_values` [1, 18]). The earlier v1 agents are kept as
+`fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx` (assign them to `MatchSetup`'s `ppoModel` / `dqnModel` to use them). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
 
 **Checks** (`Assets/Editor/NeuralOpponentChecks.cs`, menu **Tools > Fighting Game**):
 - *Check Neural Opponent Models*: the Inference Engine's outputs equal PyTorch's for observations from real games (`rl/exports/*.vectors.json`).

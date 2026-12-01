@@ -17,22 +17,80 @@ DUMMY_IDLE, DUMMY_ATTACK, DUMMY_BLOCK = "idle", "attack", "block"
 
 
 class TrainingDummy:
-    def __init__(self, state: str = DUMMY_IDLE, seed: int = 1):
+    """Block state (the defensive dummy): guards in place, crouching against lows, and after blocking an attack it
+    attacks back (counter_chance; counter_follow_up_chance after blocking a follow-up, which is very unsafe on block).
+    The counter starts as soon as blockstun ends: the fastest reaching attack (the low stab after blocking low), walking
+    in for up to counter_window_ticks when out of reach, and the follow-up when the counter hits. Then it guards again.
+    Same logic as TrainingDummy.cs (Python's RNG instead of System.Random)."""
+
+    def __init__(self, state: str = DUMMY_IDLE, seed: int = 1, counter_chance: float = 0.5,
+                 counter_follow_up_chance: float = 1.0, counter_window_ticks: int = 12):
         self.state = state
         self.rng = random.Random(seed)
+        self.counter_chance = counter_chance
+        self.counter_follow_up_chance = counter_follow_up_chance
+        self.counter_window_ticks = counter_window_ticks
+        self.reset()
 
     def reset(self) -> None:
-        pass
+        self.blocked = False              # in blockstun from a blocked attack, waiting to counter
+        self.blocked_follow_up = False
+        self.blocked_low = False
+        self.counter_ticks = 0            # > 0: counter-attacking
+        self.counter_serial = -1          # attack serial when the counter started (one counter attack)
 
     def get_command(self, me: Fighter) -> Command:
         if self.state == DUMMY_ATTACK:
             n = len(me.data.attacks)
             return Command(attack=self.rng.randrange(n) if n > 0 else 0, follow_up=True)
         if self.state == DUMMY_BLOCK:
-            opp = me.opponent
-            low = opp is not None and opp.current_attack is not None and opp.current_attack.height == LOW
-            return Command(guard=True, crouch=low)
+            return self._block(me)
         return Command()
+
+    def _block(self, me: Fighter) -> Command:
+        opp = me.opponent
+        if opp is None:
+            return Command(guard=True)
+        if me.is_blockstun:
+            if not self.blocked:
+                self.blocked = True
+                self.blocked_follow_up = False
+                self.blocked_low = False
+            self.blocked_follow_up |= opp.is_follow_up
+            self.blocked_low |= opp.current_attack is not None and opp.current_attack.height == LOW
+            self.counter_ticks = 0
+        elif self.blocked and me.can_act:
+            self.blocked = False
+            chance = self.counter_follow_up_chance if self.blocked_follow_up else self.counter_chance
+            if self.rng.random() < chance:
+                self.counter_ticks = self.counter_window_ticks
+                self.counter_serial = me.attack_serial
+        if me.is_hitstun or me.is_knocked_down:
+            self.counter_ticks = 0
+
+        if self.counter_ticks > 0:
+            cmd = Command()
+            if me.attack_serial != self.counter_serial:    # the counter attack came out (no second one)
+                if me.follow_up_available and not me.follow_up_after_block_open:
+                    cmd.follow_up = True                   # it hit: finish with the follow-up
+                    return cmd
+                if me.is_attacking:
+                    return cmd
+                self.counter_ticks = 0                     # done: guard again
+                low = opp.current_attack is not None and opp.current_attack.height == LOW
+                return Command(guard=True, crouch=low)
+            self.counter_ticks -= 1
+            low = self.blocked_low
+            if me.attack_would_reach(0, low):
+                cmd.attack, cmd.crouch = 0, low
+            elif me.attack_would_reach(0, not low):
+                cmd.attack, cmd.crouch = 0, not low
+            else:                                          # out of reach: walk in
+                cmd.move_x = 1.0 if opp.x >= me.x else -1.0
+            return cmd
+
+        low = opp.current_attack is not None and opp.current_attack.height == LOW
+        return Command(guard=True, crouch=low)
 
     def describe(self) -> str:
         return f"dummy_{self.state}"

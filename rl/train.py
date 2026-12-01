@@ -15,6 +15,11 @@ Everything for a run goes to rl/runs/<run-name>/:
 
 Hyperparameters are the fields of Args in agents/cleanrl_ppo.py / agents/cleanrl_dqn.py (CleanRL names) and can be
 changed with --set, e.g. --set learning_rate=1e-4 --set ent_coef=0.01.
+
+Curriculum: 0 idle dummy -> 1 block (counter-attacking) / attack dummy -> 2 random-style CPU -> 3 self-play: most
+rounds against frozen snapshots of the agent itself (agents/selfplay.py), the rest against the scripted opponents.
+Evaluations also play against fixed reference agents (--ref-agents, e.g. earlier runs), which measures whether
+self-play keeps improving against something that does not change.
 """
 from __future__ import annotations
 
@@ -39,7 +44,11 @@ from agents import CONFIGS, TRAINERS  # noqa: E402
 from agents.common import Curriculum, resolve_device, save_json, setup_logger  # noqa: E402
 from agents.evaluation import (BASELINES, EVAL_OPPONENTS, evaluate_policy, log_to_tensorboard,  # noqa: E402
                                write_report)
+from agents.selfplay import SelfPlayPool, freeze  # noqa: E402
 from fightenv import OPPONENTS  # noqa: E402
+
+DEFAULT_REFS = ("ppo_v1=runs/smoke_cleanrl_ppo/checkpoints/final.pt,"
+                "dqn_v1=runs/smoke_cleanrl_dqn/checkpoints/step_100000.pt")   # the agents in the Unity game
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -62,12 +71,29 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-profile", action="store_true", help="opponent-profile observations are always 0")
     p.add_argument("--agent-side", default="p1", choices=("p1", "p2", "random"))
     p.add_argument("--knockdown-bonus", type=float, default=0.0)
+    p.add_argument("--timeout-draw-reward", type=float, default=-0.5, help="round drawn by time-out (same health)")
+    p.add_argument("--double-ko-reward", type=float, default=0.0, help="round drawn by a double K.O.")
+    p.add_argument("--dummy-counter-chance", type=float, default=0.5,
+                   help="block dummy: chance to attack back after blocking an attack")
+    p.add_argument("--dummy-counter-follow-up-chance", type=float, default=1.0,
+                   help="block dummy: chance to attack back after blocking a follow-up")
     p.add_argument("--random-start", type=float, default=0.5,
                    help="chance a training round starts from random positions (evaluation always uses the spawns)")
     # curriculum (config/fighter.yaml)
-    p.add_argument("--curriculum-thresholds", default="1.5,0.8")
-    p.add_argument("--curriculum-min-lesson", default="200,500", help="episodes per lesson before it can end")
-    p.add_argument("--curriculum-round-seconds", default="30,45,100")
+    p.add_argument("--curriculum-thresholds", default="1.5,0.8,1.0",
+                   help="smoothed reward to leave stage 0, 1, 2 (the third one starts self-play)")
+    p.add_argument("--curriculum-min-lesson", default="200,500,500", help="episodes per lesson before it can end")
+    p.add_argument("--curriculum-round-seconds", default="30,45,100,100")
+    # self-play (curriculum stage 3)
+    p.add_argument("--no-self-play", action="store_true", help="stop the curriculum at stage 2 (scripted only)")
+    p.add_argument("--self-play-share", type=float, default=0.7, help="stage 3: share of rounds against snapshots")
+    p.add_argument("--self-play-latest-share", type=float, default=0.5,
+                   help="self-play rounds against the newest snapshot (the rest: a random older one)")
+    p.add_argument("--snapshot-interval", type=int, default=50_000, help="steps between self-play snapshots")
+    p.add_argument("--pool-size", type=int, default=10, help="snapshots kept")
+    p.add_argument("--snapshot-dqn-epsilon", type=float, default=0.05, help="random actions of DQN snapshots")
+    p.add_argument("--ref-agents", default=DEFAULT_REFS,
+                   help="fixed opponents for the evaluations: name=checkpoint,... (paths relative to rl/); '' = none")
     # logging / evaluation
     p.add_argument("--log-interval", type=int, default=10_000, help="steps between log lines (DQN)")
     p.add_argument("--eval-interval", type=int, default=250_000, help="steps between evaluations (0 = off)")
@@ -132,10 +158,16 @@ class TrainingRun:
         self.async_envs = args.async_envs
         self.log_interval = args.log_interval
         floats = lambda s: [float(x) for x in s.split(",") if x]   # noqa: E731
-        self.curriculum = Curriculum(thresholds=floats(args.curriculum_thresholds),
+        thresholds = floats(args.curriculum_thresholds)
+        if args.no_self_play:
+            thresholds = thresholds[:2]
+        self.curriculum = Curriculum(thresholds=thresholds,
                                      min_lesson_length=[int(x) for x in floats(args.curriculum_min_lesson)],
                                      round_seconds=floats(args.curriculum_round_seconds),
                                      enabled=args.opponent == "curriculum")
+        self.self_play = SelfPlayPool(args.snapshot_interval, args.pool_size, args.self_play_latest_share,
+                                      args.snapshot_dqn_epsilon)
+        self.refs = load_refs(args.ref_agents, self.logger)
         self.next_eval = args.eval_interval if args.eval_interval > 0 else None
         self.next_ckpt = args.checkpoint_interval
         self.best_score = -1.0
@@ -150,6 +182,8 @@ class TrainingRun:
             "curriculum": {"enabled": self.curriculum.enabled, "thresholds": self.curriculum.thresholds,
                            "min_lesson_length": self.curriculum.min_lesson,
                            "round_seconds": self.curriculum.round_seconds},
+            "self_play": {"enabled": not self.args.no_self_play, **self.self_play.state()},
+            "ref_agents": self.args.ref_agents,
             "args": vars(self.args), "device": str(self.device), "git_commit": git_commit(),
             "versions": {"python": platform.python_version(), "torch": torch.__version__,
                          "numpy": np.__version__, "gymnasium": __import__("gymnasium").__version__},
@@ -166,7 +200,7 @@ class TrainingRun:
         w.add_scalar("time/elapsed_minutes", timer.elapsed() / 60.0, step)
         w.add_scalar("curriculum/stage", cur.stage, step)
         w.add_scalar("curriculum/smoothed_reward", cur.smoothed(), step)
-        w.add_scalar("curriculum/round_seconds", cur.round_seconds[min(cur.stage, 2)], step)
+        w.add_scalar("curriculum/round_seconds", cur.round_seconds[min(cur.stage, len(cur.round_seconds) - 1)], step)
         keys = [k for k in ("td_loss", "q_values", "epsilon", "policy_loss", "value_loss", "entropy", "approx_kl",
                             "explained_variance") if k in extra]
         tail = " ".join(f"{k}={extra[k]:.4g}" for k in keys)
@@ -179,11 +213,19 @@ class TrainingRun:
     def on_stage_up(self, step: int) -> None:
         cur = self.curriculum
         self.logger.info(f"curriculum: stage {cur.stage - 1} -> {cur.stage} at step {step:,} "
-                         f"(round length {cur.round_seconds[min(cur.stage, 2)]:.0f} s)")
+                         f"(round length {cur.round_seconds[min(cur.stage, len(cur.round_seconds) - 1)]:.0f} s)"
+                         + (" - self-play starts" if cur.stage == 3 else ""))
         self.writer.add_text("curriculum/events", f"stage {cur.stage} at step {step}", step)
 
+    def on_snapshot(self, pool: SelfPlayPool, step: int) -> None:
+        self.writer.add_scalar("self_play/pool_size", len(pool.snapshots), step)
+        self.writer.add_scalar("self_play/snapshots_added", pool.total_added, step)
+        self.logger.info(f"self-play: snapshot {pool.total_added} at step {step:,} "
+                         f"(pool {len(pool.snapshots)}: steps {[s.step for s in pool.snapshots]})")
+
     def _eval_kwargs(self) -> Dict[str, Any]:
-        keep = ("decision_period", "move_set", "observe_profile", "reset_profile_each_round", "agent_side")
+        keep = ("decision_period", "move_set", "observe_profile", "reset_profile_each_round", "agent_side",
+                "timeout_draw_reward", "double_ko_reward", "dummy_counter_chance", "dummy_counter_follow_up_chance")
         return {k: v for k, v in self.env_kwargs.items() if k in keep}
 
     def maybe_evaluate(self, agent, step: int, force: bool = False) -> None:
@@ -193,7 +235,7 @@ class TrainingRun:
             while self.next_eval <= step:
                 self.next_eval += self.args.eval_interval
         t0 = time.time()
-        opps = [o for o in self.args.eval_opponents.split(",") if o]
+        opps = [o for o in self.args.eval_opponents.split(",") if o] + self.refs
         res = evaluate_policy(agent, opps, self.args.eval_matches, seed=777, env_kwargs=self._eval_kwargs())
         log_to_tensorboard(self.writer, res, step)
         save_json(self.run_dir / "eval" / f"eval_step_{step}.json", res)
@@ -215,10 +257,29 @@ class TrainingRun:
 
     def save(self, agent, step: int, path: Path, extra: Dict[str, Any] = None) -> None:
         state = {"algo": agent.algo, "agent": agent.state_dict(), "step": step, "env": self.env_kwargs,
-                 "curriculum": self.curriculum.state_dict(), "run": self.run_dir.name}
+                 "curriculum": self.curriculum.state_dict(), "self_play": self.self_play.state(),
+                 "run": self.run_dir.name}
         if extra:
             state.update(extra)
         torch.save(state, path)
+
+
+def load_refs(spec: str, logger=None):
+    """Reference agents (fixed opponents for evaluation): 'name=path,...'. Missing files are skipped."""
+    from agents import load_agent
+    refs = []
+    for item in [x for x in (spec or "").split(",") if x.strip()]:
+        name, _, path = item.partition("=")
+        p = Path(path)
+        if not p.is_absolute():
+            p = RL_DIR / p
+        if not p.exists():
+            if logger:
+                logger.warning(f"reference agent {name}: {p} not found, skipped")
+            continue
+        policy, st = load_agent(p, "cpu")
+        refs.append(freeze(policy, name.strip(), st.get("step", 0), epsilon=0.0))
+    return refs
 
 
 def main(argv=None) -> int:
@@ -229,13 +290,19 @@ def main(argv=None) -> int:
     env_kwargs = dict(opponent=args.opponent, round_seconds=args.round_seconds,
                       decision_period=args.decision_period, move_set=args.move_set,
                       observe_profile=not args.no_profile, agent_side=args.agent_side,
-                      knockdown_bonus=args.knockdown_bonus, random_start=args.random_start)
+                      knockdown_bonus=args.knockdown_bonus, random_start=args.random_start,
+                      timeout_draw_reward=args.timeout_draw_reward, double_ko_reward=args.double_ko_reward,
+                      self_play_share=args.self_play_share, self_play_latest_share=args.self_play_latest_share,
+                      dummy_counter_chance=args.dummy_counter_chance,
+                      dummy_counter_follow_up_chance=args.dummy_counter_follow_up_chance)
     run = TrainingRun(args, cfg, env_kwargs)
     run.write_config()
     log = run.logger
     log.info(f"run {run.run_dir.name}: CleanRL {args.algo.upper()} for {cfg.total_timesteps:,} steps on {run.device}, "
              f"{cfg.num_envs} envs, opponent {args.opponent}")
     log.info(f"{args.algo} config: {dataclasses.asdict(cfg)}")
+    log.info(f"reference agents: {[r.name for r in run.refs] or 'none'}; self-play "
+             f"{'off' if args.no_self_play else f'from stage 3, snapshot every {args.snapshot_interval:,} steps'}")
 
     t0 = time.time()
     agent = TRAINERS[args.algo](cfg, env_kwargs, run, seed=args.seed)
@@ -245,7 +312,7 @@ def main(argv=None) -> int:
     log.info(f"training done in {train_minutes:.1f} min")
 
     # ---------------- final evaluation: the trained agent (final and best) and the baselines, same matches
-    opps = [o for o in args.final_eval_opponents.split(",") if o]
+    opps = [o for o in args.final_eval_opponents.split(",") if o] + run.refs
     if args.final_eval_matches > 0 and opps:
         log.info(f"final evaluation: {args.final_eval_matches} matches x {len(opps)} opponents")
         ek = run._eval_kwargs()
@@ -275,7 +342,8 @@ def main(argv=None) -> int:
         log.info("\n" + report.read_text(encoding="utf-8"))
     save_json(run.run_dir / "summary.json", {"train_minutes": train_minutes, "steps": final_step,
                                              "curriculum_stage": run.curriculum.stage,
-                                             "best_eval_score": run.best_score, "eval_history": run.eval_history})
+                                             "best_eval_score": run.best_score, "eval_history": run.eval_history,
+                                             "self_play": run.self_play.state()})
     run.writer.close()
     return 0
 

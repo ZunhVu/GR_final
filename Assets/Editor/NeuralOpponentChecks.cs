@@ -99,7 +99,7 @@ public static class NeuralOpponentChecks
     public static bool CheckModels()
     {
         bool ok = true;
-        foreach (string name in new[] { "fighter_ppo", "fighter_dqn" })
+        foreach (string name in new[] { "fighter_ppo", "fighter_dqn", "fighter_ppo_v1", "fighter_dqn_v1" })
         {
             var asset = Resources.Load<ModelAsset>("Models/" + name);
             string vectors = Path.Combine(Directory.GetCurrentDirectory(), "rl", "exports", name + ".vectors.json");

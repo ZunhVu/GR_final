@@ -12,6 +12,8 @@
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
 #      Arguments come from train.py instead of tyro; wandb, video capture and the HF upload are left out.
 #   4. Default hyperparameters for this game instead of CartPole's (buffer, schedule, target update, train frequency).
+#   5. Self-play (agents/selfplay.py): from curriculum stage 3 the env's opponent is often a frozen snapshot of this
+#      agent (greedy, epsilon 0.05); run.self_play adds snapshots. The replay buffer only holds the learner's side.
 from __future__ import annotations
 
 import random
@@ -277,6 +279,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
             run.log_progress(step, timer, summary, cur, extra={"epsilon": epsilon, **metrics})
         run.maybe_evaluate(policy, step)
         run.maybe_checkpoint(policy, step)
+        run.self_play.update(policy, envs, step, cur.stage, run)   # MODIFIED: self-play snapshots
 
     envs.close()
     run.final_step = args.total_timesteps
