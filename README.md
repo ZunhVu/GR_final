@@ -33,9 +33,9 @@ playable in the game as opponents.
 | Target combo (follow-up), knockdown | Done (the knockdown animation still needs drawing) |
 | Match logs (setup + every input + events + stats, enough to replay a match) | Done (the replay player itself isn't written yet) |
 | RL agents: PPO and DQN (CleanRL) on a gymnasium env, curriculum, self-play, evaluation, TensorBoard (`rl/`) | Done |
-| Training runs | First runs done (one seed each, see `rl/SELFPLAY_SMOKE_TEST_REPORT.md`); longer runs with more seeds next |
+| Training runs | `ppo_v2_hard` and `dqn_v2_hard` done (2M steps each, one seed; results in `rl/README.md` → Current agents); more seeds next |
 | Trained agents in the game (PPO / DQN controller for either side, Inference Engine) | Done |
-| Unity ML-Agents path (`FighterAgent`, Training scene, `config/fighter.yaml`) | Code ready, not used: training runs in Python instead |
+| Unity ML-Agents path | Removed (2 Dec): training runs in Python instead. In git history up to commit `d0f61763` |
 
 ---
 
@@ -43,7 +43,7 @@ playable in the game as opponents.
 
 - **Unity 6000.6.3f1** (Unity 6), project set up for **URP 2D**
 - Packages (already in `Packages/manifest.json`): Input System, TextMeshPro, 2D Aseprite Importer
-- For the agents (also in `Packages/manifest.json`): Inference Engine 2.6 (runs the trained networks) and ML-Agents 4.2
+- For the agents (also in `Packages/manifest.json`): Inference Engine 2.6 (runs the trained networks)
 - For training: Python 3.10 with PyTorch, gymnasium and TensorBoard (`rl/requirements.txt`; the `mlagents` conda env has them)
 
 ## Getting started
@@ -207,10 +207,9 @@ Assets/
   Animations/      Animator controllers and clips
   Sprites/         Characters (Aseprite files), stage and UI art
   Input Systems/   PlayerInput.inputactions (Walk, Attack)
-  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game) + the v1 agents
+  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game: ppo_v2_hard, dqn_v2_hard) + the v1 agents
   Editor/          NeuralOpponentChecks (Tools > Fighting Game menu)
 rl/                RL training and evaluation in Python (see rl/README.md)
-config/            fighter.yaml: ML-Agents trainer config (Unity path, not used so far)
 MatchLogs/         recorded matches (MatchRecorder)
 ```
 
@@ -234,7 +233,6 @@ Controllers (IFighterController → FighterCommand { moveX, attack, crouch, guar
   TrainingDummy    : fixed Idle / Attack / Block behaviour for testing
   ScriptedCPU      : rule-based CPU
   NeuralOpponent   : a trained PPO / DQN network (Assets/Resources/Models/*.onnx), run by the Inference Engine
-  FighterAgent     : the same MDP as an ML-Agents agent (for training inside Unity; not used so far)
 ```
 
 ### One tick
@@ -294,7 +292,7 @@ CleanRL's PPO and DQN. Everything (setup, the MDP, training, evaluation, exporti
 ```powershell
 conda activate mlagents
 python rl/train.py --algo ppo --total-steps 2000000 --run-name my_ppo --async-envs
-python rl/train.py --algo dqn --total-steps 1500000 --run-name my_dqn --device cpu
+python rl/train.py --algo dqn --total-steps 2000000 --run-name my_dqn --device cpu
 python rl/tensorboard_launch.py --logdir rl/runs
 python rl/export_onnx.py --checkpoint rl/runs/my_ppo/checkpoints/final.pt --name fighter_ppo
 ```
@@ -304,36 +302,34 @@ In short:
 - **MDP:** the agent decides every 4 ticks between move (stay / forward / back = block) × crouch × attack (none /
   attack / follow-up), sees 47 numbers about both fighters and the opponent's habits, and is rewarded for damage
   dealt and taken, +1 / −1 for winning / losing a round, −0.5 for a draw by time-out.
-- **Opponents:** a curriculum from the idle dummy, through the block and attack dummies and the random-style CPU, to
-  **self-play** against earlier copies of itself.
-- **Output:** a log, TensorBoard, checkpoints and an evaluation report per run, in `rl/runs/<run-name>/`.
+- **Opponents:** a curriculum from the idle dummy, through the block and attack dummies, the random-style CPU and
+  the hard CPUs (a punishing CPU and a faster random CPU), to **self-play** against earlier copies of itself (70% of
+  rounds: half the newest copy, half a random older one; the rest are the scripted opponents). Agents never fight
+  other agents: PPO and DQN never train or evaluate against each other.
+- **Output:** a log, CSVs, TensorBoard, checkpoints and an evaluation report per run, in `rl/runs/<run-name>/`.
+- **Current agents** (2M steps each): PPO wins 100% of matches against every scripted opponent; DQN 99% (95% against
+  the punishing CPU). DQN stops walking in during self-play, so against a player who stands still it wins on time
+  rather than by K.O. Details and the reasons: [rl/README.md](rl/README.md#current-agents).
 
 ### Playing against a trained agent
 
 Play → **Versus** → pick both fighters, then use the button under each side to choose **Player**, **Scripted CPU**,
 **PPO agent** or **DQN agent** (only one side can be the Player; with no Player you watch two AIs). The game loads
 `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx`, which `rl/export_onnx.py` writes. To use another
-model, drag it into **MatchSetup → PPO Model / DQN Model**. **Tools > Fighting Game > Check Neural Opponent Models**
+model, drag it into **MatchSetup → PPO Model / DQN Model**. Each match with an agent saves its decisions to
+`AgentLogs/` (next to `MatchLogs/`). **Tools > Fighting Game > Check Neural Opponent Models**
 checks that Unity's outputs equal PyTorch's.
-
-### The ML-Agents path (not used)
-
-`FighterAgent` is the same MDP as an ML-Agents agent, so the agent could also be trained inside Unity:
-the **Training** scene with several arenas (MatchSetup → **P1 Agent**, **Agent Training Arena**, **Curriculum
-Opponent**), then `mlagents-learn configighter.yaml --run-id=<id> --time-scale=20` and Play. It has not been run:
-training in Python needs no Unity Editor, and self-play, the evaluation tools and the reference agents only exist in
-`rl/`.
 
 ## Roadmap
 
 1. **Moves:** the knockdown animation
-2. **Agents:** longer training runs with several seeds; league play (PPO and DQN training against each other);
-   compare a 1-move and a 3-move agent, and PPO and DQN, over fixed seeds
+2. **Agents:** several seeds per algorithm; fix DQN not walking in against passive opponents; compare a 1-move and a
+   3-move agent, and PPO and DQN, over fixed seeds
 3. **Play tests:** human players against the agents in the game
 4. **Replay player** for the match logs
 
 ## Known limitations
 
-- The per-hit Console messages (`GameLog`) are switched off automatically while a trainer is connected; set `GameLog.Enabled` by hand otherwise.
-- **Turn the MatchRecorder off for training**: with auto restart it would write a file for every one of thousands of matches.
+- The per-hit Console messages (`GameLog`) are always on; set `GameLog.Enabled = false` to silence them (nothing switches them off since training moved to Python).
+- **The MatchRecorder writes a file for every match**, including the headless play tests (`NeuralOpponentChecks`), so `MatchLogs/` grows; `rl/tests/parity.py` replays all of them.
 - Sprite atlases with **Tight** packing can't be recoloured (SpriteRecolor warns and leaves those frames unchanged).

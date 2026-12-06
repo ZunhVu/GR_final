@@ -9,7 +9,8 @@
 #      CleanRL's CategoricalMasked from its gym-microrts PPO (Huang & Ontanon 2022, "A Closer Look at Invalid Action
 #      Masking in Policy Gradient Algorithms"). The masks are stored in the rollout and reused in the update.
 #   2. Environment: the fighting game (fightenv) in a gymnasium 1.x SyncVectorEnv with SAME_STEP autoreset (the
-#      gym 0.26 behaviour the original was written for). Episode statistics come from the env's info.
+#      gym 0.26 behaviour the original was written for), built with gymnasium.make("FightingGame-v0") and wrapped in
+#      RecordEpisodeStatistics (fightenv/vector.py). The game's own episode statistics come from the env's info.
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
 #      Arguments come from train.py instead of tyro; wandb, video capture and the HF upload are left out.
 #   4. Default hyperparameters follow config/fighter.yaml (the ML-Agents setup), not CartPole's; hidden size 256.
@@ -201,7 +202,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
     device = run.device
 
     # env setup (MODIFIED: the fighting game, SAME_STEP autoreset)
-    envs = make_vec_env(args.num_envs, env_kwargs, seed, run.async_envs)
+    envs = make_vec_env(args.num_envs, env_kwargs, seed=seed, async_envs=run.async_envs)   # MODIFIED
     single_obs_shape = envs.single_observation_space.shape
     mask_size = int(sum(BRANCHES))
 
@@ -214,7 +215,6 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
     cur = run.curriculum
     apply_curriculum(envs, cur)
     timer = Timer()
-    ep_returns = np.zeros(args.num_envs)
 
     # ALGO Logic: Storage setup
     obs = torch.zeros((args.num_steps, args.num_envs) + single_obs_shape).to(device)
@@ -259,17 +259,15 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
             rewards[step] = torch.tensor(reward).to(device).view(-1)
             next_mask = torch.as_tensor(infos["action_mask"], dtype=torch.bool).to(device)   # MODIFIED
 
-            # MODIFIED: episode statistics from the env (instead of RecordEpisodeStatistics) + curriculum
-            ep_returns += reward
-            for i, st in zip(np.nonzero(next_done)[0], finished_episodes(infos, next_done)):
-                writer.add_scalar("charts/episodic_return", ep_returns[i], global_step)
-                writer.add_scalar("charts/episodic_length", st["decisions"], global_step)
-                monitor.add(ep_returns[i], st)
-                if cur.add(ep_returns[i]):
+            # MODIFIED: episodes from RecordEpisodeStatistics (final_info, gymnasium 1.x) + game statistics + curriculum
+            for ep in finished_episodes(infos, next_done):
+                writer.add_scalar("charts/episodic_return", ep["return"], global_step)
+                writer.add_scalar("charts/episodic_length", ep["length"], global_step)
+                monitor.add(ep["return"], ep)
+                if cur.add(ep["return"]):
                     apply_curriculum(envs, cur)
                     run.on_stage_up(global_step)
                     run.self_play.update(policy, envs, global_step, cur.stage, run)   # MODIFIED: first snapshot
-                ep_returns[i] = 0.0
 
             next_obs, next_done = torch.Tensor(next_obs).to(device), torch.Tensor(next_done).to(device)
 

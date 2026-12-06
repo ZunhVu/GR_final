@@ -1,7 +1,7 @@
 // The opponent's habits, measured during play: the agent's short-term memory.
 // Each habit is a rate between 0 and 1 ("in situation X, how often does the opponent do Y?"), kept as a moving
 // average over the recent times the situation happened, so a player who changes style is noticed within a few exchanges.
-// Every rate starts at 0.5 ("don't know yet"). FighterAgent and NeuralOpponent feed it every tick and put the rates in their observations.
+// Every rate starts at 0.5 ("don't know yet"). NeuralOpponent (and the Python env) feed it every tick and put the rates in their observations.
 public class OpponentProfile
 {
     public const int Count = 7;              // number of rates (observations)

@@ -6,7 +6,8 @@
 # MSE loss, periodic (soft) target update, timeout handling via the real next observation) is CleanRL's, unchanged.
 # Changes, each marked "MODIFIED" below:
 #   1. Environment: the fighting game with its 18 joint actions (FlatActionWrapper: move x crouch x attack) in a
-#      gymnasium 1.x SyncVectorEnv with SAME_STEP autoreset; episode statistics come from the env's info.
+#      gymnasium 1.x SyncVectorEnv with SAME_STEP autoreset (gymnasium.make("FightingGameFlat-v0") +
+#      RecordEpisodeStatistics, fightenv/vector.py); the game's own episode statistics come from the env's info.
 #      The follow-up is not masked: when it is unavailable the game treats it as "no attack", so every action is legal.
 #   2. A small ReplayBuffer here replaces cleanrl_utils.buffers (the same fields and sampling, no SB3 dependency).
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
@@ -185,7 +186,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
     device = run.device
 
     # env setup (MODIFIED: the fighting game, 18 joint actions, SAME_STEP autoreset)
-    envs = make_vec_env(args.num_envs, env_kwargs, seed, False, flat_actions=True)
+    envs = make_vec_env(args.num_envs, env_kwargs, seed=seed, flat_actions=True)   # MODIFIED
 
     policy = DQNPolicy(args, device)
     q_network = policy.q_network
@@ -200,7 +201,6 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
     cur = run.curriculum
     apply_curriculum(envs, cur)
     timer = Timer()
-    ep_returns = np.zeros(args.num_envs)
     last_log = 0
     metrics: Dict[str, float] = {}
 
@@ -220,17 +220,14 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
         # TRY NOT TO MODIFY: execute the game and log data.
         next_obs, rewards, terminations, truncations, infos = envs.step(actions)
 
-        # MODIFIED: episode statistics from the env (instead of RecordEpisodeStatistics) + curriculum
-        dones = np.logical_or(terminations, truncations)
-        ep_returns += rewards
-        for i, st in zip(np.nonzero(dones)[0], finished_episodes(infos, dones)):
-            writer.add_scalar("charts/episodic_return", ep_returns[i], global_step)
-            writer.add_scalar("charts/episodic_length", st["decisions"], global_step)
-            monitor.add(ep_returns[i], st)
-            if cur.add(ep_returns[i]):
+        # MODIFIED: episodes from RecordEpisodeStatistics (final_info, gymnasium 1.x) + game statistics + curriculum
+        for ep in finished_episodes(infos, np.logical_or(terminations, truncations)):
+            writer.add_scalar("charts/episodic_return", ep["return"], global_step)
+            writer.add_scalar("charts/episodic_length", ep["length"], global_step)
+            monitor.add(ep["return"], ep)
+            if cur.add(ep["return"]):
                 apply_curriculum(envs, cur)
                 run.on_stage_up(global_step)
-            ep_returns[i] = 0.0
 
         # TRY NOT TO MODIFY: save data to reply buffer; handle `final_observation`
         real_next_obs = next_obs.copy()

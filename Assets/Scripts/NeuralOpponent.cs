@@ -6,7 +6,7 @@ using UnityEngine;
 // (rl/export_onnx.py -> Assets/Resources/Models). Like every controller it only answers GetCommand, so it plays by
 // exactly the same rules as a human or the scripted CPU.
 //
-// It reproduces the training environment (rl/fightenv/env.py, which mirrors FighterAgent):
+// It reproduces the training environment (rl/fightenv/env.py):
 //   - a decision every `decisionPeriod` ticks (4), held in between; an attack press is held until it comes out
 //   - observations from FighterObservations (the same 47 numbers), including the OpponentProfile
 //   - PPO: one choice per branch (move / crouch / attack) from the actor's logits, the follow-up masked when
@@ -29,6 +29,16 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
     [SerializeField] private bool resetProfileEachRound = true;
     [SerializeField] private int seed = 1;
 
+    [Header("Decision report (AgentDecisionReport)")]
+    [Tooltip("When the match ends, print the agent's action probabilities (softmax) per situation to the Console")]
+    [SerializeField] private bool printDecisionReport = true;
+    [Tooltip("Also save every decision's probabilities to a CSV file in <project>/AgentLogs (a build: persistentDataPath)")]
+    [SerializeField] private bool saveDecisionLog = true;
+    [Tooltip("DQN only: softmax(Q / temperature) for the report. Its Q values are within ~0.01 of each other, so a " +
+             "temperature of 1 would show almost the same probability for everything. Doesn't change how it plays")]
+    [SerializeField, Min(0.0001f)] private float dqnSoftmaxTemperature = 0.01f;
+    [SerializeField] private string decisionLogFolder = "AgentLogs";
+
     private const int MoveStay = 0, MoveForward = 1, MoveBack = 2;
     private const int AttackNone = 0, AttackPress = 1, AttackFollowUp = 2;
 
@@ -46,6 +56,9 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
     private int moveChoice, attackChoice;
     private bool crouchChoice;
     private int serialAtDecision;
+
+    private AgentDecisionReport report;
+    private int side = -1;   // 0 = P1, 1 = P2
 
     public Algorithm Kind => algorithm;
     public string ModelName => model != null ? model.name : "none";
@@ -70,11 +83,14 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         {
             roundManager.RoundStarted += OnRoundStarted;
             roundManager.MatchStarted += OnMatchStarted;
+            roundManager.MatchEnded += OnMatchEnded;
         }
+        side = seedOffset;   // MatchSetup passes the side (0 = P1, 1 = P2); checked again in NewReport
         if (opponent != null) opponent.HitReceived += OnOpponentHit;
         if (self != null) self.HitReceived += OnSelfHit;
         profile.Reset(opponent);
         ClearChoices();
+        NewReport();
     }
 
     private void OnRoundStarted(int round)
@@ -83,7 +99,35 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         ClearChoices();
     }
 
-    private void OnMatchStarted() => profile.Reset(opponent);
+    private void OnMatchStarted()
+    {
+        profile.Reset(opponent);
+        NewReport();
+    }
+
+    private void NewReport()
+    {
+        if (roundManager != null)   // the fighters are registered with the RoundManager after Init
+            for (int i = 0; i < roundManager.FighterCount; i++)
+                if (roundManager.GetFighter(i) == self) side = i;
+        string who = side >= 0 ? "P" + (side + 1) : "?";
+        report = new AgentDecisionReport($"{algorithm} agent ({who}, {ModelName})", $"{who}_{algorithm}_{ModelName}",
+                                         algorithm == Algorithm.DQN, dqnSoftmaxTemperature);
+    }
+
+    private void OnMatchEnded(int winner)
+    {
+        if (report == null || report.Decisions == 0 || (!printDecisionReport && !saveDecisionLog)) return;
+        string result = winner == -1 ? "The match was a draw" : $"P{winner + 1} won the match " +
+                        $"{roundManager.Wins(0)}-{roundManager.Wins(1)}" + (winner == side ? " (this agent)" : "");
+        string path = null;
+        if (saveDecisionLog)
+            path = report.Save(Application.isEditor
+                ? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), decisionLogFolder)
+                : System.IO.Path.Combine(Application.persistentDataPath, decisionLogFolder));
+        if (printDecisionReport)
+            Debug.Log(report.Summary(result) + (path != null ? "\nEvery decision: " + path : ""));
+    }
     private void OnOpponentHit(BaseFighter.HitType type, AttackData atk) => profile.OnWeHitThem(type, opponent);
     private void OnSelfHit(BaseFighter.HitType type, AttackData atk) => profile.OnTheyHitUs();
 
@@ -116,7 +160,7 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         cmd.moveX = moveChoice == MoveForward ? toward : moveChoice == MoveBack ? -toward : 0f;   // back = block
         cmd.crouch = crouchChoice;
 
-        // An attack press is held until it comes out (or until the next decision), like FighterAgent
+        // An attack press is held until it comes out (or until the next decision), as in training
         if (self.AttackSerial == serialAtDecision)
         {
             if (attackChoice == AttackPress) cmd.attack = 0;
@@ -150,6 +194,11 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
             attack = a % 3;
         }
         if (attack == AttackFollowUp && !followUpOk) attack = AttackNone;   // as the Python env does
+
+        if (report != null && (printDecisionReport || saveDecisionLog) && roundManager != null)
+            report.Add(roundManager.RoundNumber, roundManager.MatchTick, roundManager.TimeLeftSeconds,
+                       AgentDecisionReport.Situation(self, opponent), followUpOk, y,
+                       report.Probabilities(y, followUpOk), move, crouch, attack);
 
         moveChoice = move;
         crouchChoice = crouch == 1;
@@ -200,6 +249,7 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         {
             roundManager.RoundStarted -= OnRoundStarted;
             roundManager.MatchStarted -= OnMatchStarted;
+            roundManager.MatchEnded -= OnMatchEnded;
         }
         if (opponent != null) opponent.HitReceived -= OnOpponentHit;
         if (self != null) self.HitReceived -= OnSelfHit;

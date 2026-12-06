@@ -41,55 +41,7 @@ public class ScriptedCPU : MonoBehaviour, IFighterController
     private int followUpWait = -1;   // -1: no follow-up window seen yet; otherwise ticks left before pressing
     private bool followUpGo;         // decided once per window: use the follow-up this time?
 
-    [Header("training: random personality each round (off for the baseline CPU)")]
-    [Tooltip("Pick new random settings at the start of every round (MatchSetup calls RandomizePersonality). " +
-             "Each round the CPU then plays one consistent style, and the agent meets many different styles.")]
-    [SerializeField] private bool randomizeEachRound = false;
-    [Tooltip("Chance that a setting takes the lowest or highest value of its range instead of a value in between, " +
-             "so clear, extreme habits (pure turtle, pure rusher) show up regularly")]
-    [SerializeField, Range(0f, 1f)] private float extremeChance = 0.2f;
-    [SerializeField] private Vector2 attackChanceRange = new Vector2(0.1f, 0.9f);
-    [SerializeField] private Vector2 blockChanceRange = new Vector2(0f, 0.9f);
-    [SerializeField] private Vector2 backOffChanceRange = new Vector2(0f, 0.6f);
-    [SerializeField] private Vector2 lowVsStandingBlockRange = new Vector2(0f, 1f);
-    [SerializeField] private Vector2 followUpChanceRange = new Vector2(0.3f, 1f);
-    [SerializeField] private Vector2 followUpOnBlockRange = new Vector2(0f, 0.6f);
-    [SerializeField] private Vector2Int reactionTicksRange = new Vector2Int(4, 16);
-
-    private System.Random personalityRng;   // separate from rng, so the baseline's choices don't depend on it
-    private static int personalitySeedCounter;
-
-    public bool RandomizeEachRound { get => randomizeEachRound; set => randomizeEachRound = value; }
-
     private void Awake() => rng = new System.Random(seed);
-
-    // A new random style for the next round. Each setting gets a value from its range (sometimes an extreme one).
-    public void RandomizePersonality()
-    {
-        if (personalityRng == null) personalityRng = new System.Random(seed * 7919 + ++personalitySeedCounter);
-        attackChance = Pick(attackChanceRange);
-        blockChance = Pick(blockChanceRange);
-        backOffChance = Pick(backOffChanceRange);
-        lowVsStandingBlockChance = Pick(lowVsStandingBlockRange);
-        followUpChance = Pick(followUpChanceRange);
-        followUpOnBlockChance = Pick(followUpOnBlockRange);
-        reactionTicks = Mathf.RoundToInt(Pick(new Vector2(reactionTicksRange.x, reactionTicksRange.y)));
-        ticksUntilDecision = 0;
-        standingBlockMemory = 0;
-        followUpWait = -1;
-    }
-
-    private float Pick(Vector2 range)
-    {
-        double r = personalityRng.NextDouble();
-        if (personalityRng.NextDouble() < extremeChance) r = r < 0.5 ? 0.0 : 1.0;
-        return Mathf.Lerp(range.x, range.y, (float)r);
-    }
-
-    // Current settings as text, e.g. for the Inspector or a log
-    public string Personality =>
-        $"attack {attackChance:0.00}, block {blockChance:0.00}, back off {backOffChance:0.00}, low vs block {lowVsStandingBlockChance:0.00}, " +
-        $"follow-up {followUpChance:0.00} / on block {followUpOnBlockChance:0.00}, reaction {reactionTicks}";
 
     // MatchSetup calls this right after adding the component
     public void Init(BaseFighter opponentFighter)

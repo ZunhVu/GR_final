@@ -1,4 +1,4 @@
-"""Train a PPO or DQN agent (CleanRL implementations) on the fighting game (Python simulator, gymnasium env).
+"""Train a PPO or DQN agent (CleanRL implementations) on the fighting game (Python simulator, gymnasium envs).
 
     conda activate mlagents
     python rl/train.py --algo ppo --total-steps 3000000 --run-name ppo_v1
@@ -8,18 +8,23 @@
 Everything for a run goes to rl/runs/<run-name>/:
     config.json        all settings (algorithm, environment, curriculum, versions, git commit)
     train.log          progress log (also printed)
-    tb/                TensorBoard: rollout/*, train/*, curriculum/*, eval/*, time/*
-    checkpoints/       latest.pt, best.pt (best score vs the CPU), step_<n>.pt, final.pt
-    eval/              eval_step_<n>.json during training
-    final_eval/        eval_results.json + eval_report.md after training (agent and baselines)
+    progress.csv       one row per log line: steps/s, stage, rolling return / win rate / damage, losses
+    tb/                TensorBoard: charts/*, losses/* (CleanRL), rollout/*, curriculum/*, self_play/*, eval/*, time/*
+    checkpoints/       latest.pt, best.pt (best evaluation score), step_<n>.pt, final.pt
+    eval/              eval_step_<n>.json for every evaluation, eval_history.csv (one row per evaluation)
+    final_eval/        eval_results.json / .csv + eval_report.md after training (agent and baselines)
+
+The envs are gymnasium envs (gymnasium.make("FightingGame-v0") / "FightingGameFlat-v0" for DQN, wrapped in
+RecordEpisodeStatistics) in gymnasium vector envs; see fightenv/vector.py. Evaluation runs in a vector env too.
 
 Hyperparameters are the fields of Args in agents/cleanrl_ppo.py / agents/cleanrl_dqn.py (CleanRL names) and can be
 changed with --set, e.g. --set learning_rate=1e-4 --set ent_coef=0.01.
 
-Curriculum: 0 idle dummy -> 1 block (counter-attacking) / attack dummy -> 2 random-style CPU -> 3 self-play: most
-rounds against frozen snapshots of the agent itself (agents/selfplay.py), the rest against the scripted opponents.
-Evaluations also play against fixed reference agents (--ref-agents, e.g. earlier runs), which measures whether
-self-play keeps improving against something that does not change.
+Curriculum: 0 idle dummy -> 1 block (counter-attacking) / attack dummy -> 2 random-style CPU -> 3 hard CPUs
+(punisher, fast random CPU, random CPU; --no-hard-stage leaves it out) -> 4 self-play: most rounds against frozen
+snapshots of the agent itself (agents/selfplay.py), the rest against the scripted opponents.
+An agent never plays another trained agent (PPO vs DQN, or an earlier version), in training or in evaluation:
+evaluations use the scripted opponents only.
 """
 from __future__ import annotations
 
@@ -41,14 +46,11 @@ import torch  # noqa: E402
 from torch.utils.tensorboard import SummaryWriter  # noqa: E402
 
 from agents import CONFIGS, TRAINERS  # noqa: E402
-from agents.common import Curriculum, resolve_device, save_json, setup_logger  # noqa: E402
+from agents.common import CsvLog, Curriculum, resolve_device, save_json, setup_logger  # noqa: E402
 from agents.evaluation import (BASELINES, EVAL_OPPONENTS, evaluate_policy, log_to_tensorboard,  # noqa: E402
                                write_report)
-from agents.selfplay import SelfPlayPool, freeze  # noqa: E402
+from agents.selfplay import SelfPlayPool  # noqa: E402
 from fightenv import OPPONENTS  # noqa: E402
-
-DEFAULT_REFS = ("ppo_v1=runs/smoke_cleanrl_ppo/checkpoints/final.pt,"
-                "dqn_v1=runs/smoke_cleanrl_dqn/checkpoints/step_100000.pt")   # the agents in the Unity game
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -83,22 +85,29 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--curriculum-thresholds", default="1.5,0.8,1.0",
                    help="smoothed reward to leave stage 0, 1, 2 (the third one starts self-play)")
     p.add_argument("--curriculum-min-lesson", default="200,500,500", help="episodes per lesson before it can end")
-    p.add_argument("--curriculum-round-seconds", default="30,45,100,100")
-    # self-play (curriculum stage 3)
-    p.add_argument("--no-self-play", action="store_true", help="stop the curriculum at stage 2 (scripted only)")
-    p.add_argument("--self-play-share", type=float, default=0.7, help="stage 3: share of rounds against snapshots")
+    p.add_argument("--curriculum-round-seconds", default="30,45,100,100",
+                   help="round length in stage 0, 1, 2 and self-play")
+    # hard stage (curriculum stage 3)
+    p.add_argument("--no-hard-stage", action="store_true", help="no hard-CPU stage: self-play is stage 3 (v2)")
+    p.add_argument("--hard-stage-threshold", type=float, default=1.0, help="smoothed reward to leave the hard stage")
+    p.add_argument("--hard-stage-min-lesson", type=int, default=500)
+    p.add_argument("--hard-stage-max-lesson", type=int, default=1500,
+                   help="episodes after which the hard stage ends even below its threshold (0 = no limit)")
+    p.add_argument("--hard-stage-round-seconds", type=float, default=100.0)
+    # self-play (the last curriculum stage)
+    p.add_argument("--no-self-play", action="store_true", help="stop the curriculum before self-play (scripted only)")
+    p.add_argument("--self-play-share", type=float, default=0.7,
+                   help="self-play stage: share of rounds against snapshots")
     p.add_argument("--self-play-latest-share", type=float, default=0.5,
                    help="self-play rounds against the newest snapshot (the rest: a random older one)")
     p.add_argument("--snapshot-interval", type=int, default=50_000, help="steps between self-play snapshots")
     p.add_argument("--pool-size", type=int, default=10, help="snapshots kept")
     p.add_argument("--snapshot-dqn-epsilon", type=float, default=0.05, help="random actions of DQN snapshots")
-    p.add_argument("--ref-agents", default=DEFAULT_REFS,
-                   help="fixed opponents for the evaluations: name=checkpoint,... (paths relative to rl/); '' = none")
     # logging / evaluation
     p.add_argument("--log-interval", type=int, default=10_000, help="steps between log lines (DQN)")
     p.add_argument("--eval-interval", type=int, default=250_000, help="steps between evaluations (0 = off)")
     p.add_argument("--eval-matches", type=int, default=10, help="matches per opponent in periodic evaluations")
-    p.add_argument("--eval-opponents", default="dummy_block,dummy_attack,cpu,cpu_random")
+    p.add_argument("--eval-opponents", default="dummy_block,dummy_attack,cpu,cpu_random,cpu_random_fast,cpu_punisher")
     p.add_argument("--final-eval-matches", type=int, default=50)
     p.add_argument("--final-eval-opponents", default=",".join(EVAL_OPPONENTS))
     p.add_argument("--checkpoint-interval", type=int, default=500_000)
@@ -158,32 +167,44 @@ class TrainingRun:
         self.async_envs = args.async_envs
         self.log_interval = args.log_interval
         floats = lambda s: [float(x) for x in s.split(",") if x]   # noqa: E731
-        thresholds = floats(args.curriculum_thresholds)
+        thresholds = floats(args.curriculum_thresholds)[:3]
+        min_lesson = [int(x) for x in floats(args.curriculum_min_lesson)][:3]
+        max_lesson = [0, 0, 0]
+        round_seconds = floats(args.curriculum_round_seconds)
+        if not args.no_hard_stage:                 # stage 3: the hard CPUs
+            thresholds.append(args.hard_stage_threshold)
+            min_lesson.append(args.hard_stage_min_lesson)
+            max_lesson.append(args.hard_stage_max_lesson)
+            round_seconds.insert(3, args.hard_stage_round_seconds)
+        self_play_stage = len(thresholds)          # 4 (3 without the hard stage)
         if args.no_self_play:
-            thresholds = thresholds[:2]
-        self.curriculum = Curriculum(thresholds=thresholds,
-                                     min_lesson_length=[int(x) for x in floats(args.curriculum_min_lesson)],
-                                     round_seconds=floats(args.curriculum_round_seconds),
+            thresholds, min_lesson, max_lesson = thresholds[:-1], min_lesson[:-1], max_lesson[:-1]
+        self.curriculum = Curriculum(thresholds=thresholds, min_lesson_length=min_lesson,
+                                     max_lesson_length=max_lesson, round_seconds=round_seconds,
                                      enabled=args.opponent == "curriculum")
         self.self_play = SelfPlayPool(args.snapshot_interval, args.pool_size, args.self_play_latest_share,
-                                      args.snapshot_dqn_epsilon)
-        self.refs = load_refs(args.ref_agents, self.logger)
+                                      args.snapshot_dqn_epsilon, start_stage=self_play_stage)
         self.next_eval = args.eval_interval if args.eval_interval > 0 else None
         self.next_ckpt = args.checkpoint_interval
         self.best_score = -1.0
         self.eval_history = []
         self.final_step = 0
+        self.last_eval_step = None
         self._last_print = 0.0
+        self.progress_csv = CsvLog(self.run_dir / "progress.csv", PROGRESS_COLUMNS)
+        self.eval_csv = CsvLog(self.run_dir / "eval" / "eval_history.csv")
 
     # ---------------------------------------------------------------- setup record
     def write_config(self) -> None:
         cfg = {
             "algo": self.args.algo, "algo_config": dataclasses.asdict(self.cfg), "env": self.env_kwargs,
-            "curriculum": {"enabled": self.curriculum.enabled, "thresholds": self.curriculum.thresholds,
+            "curriculum": {"enabled": self.curriculum.enabled, "hard_stage": not self.args.no_hard_stage,
+                           "thresholds": self.curriculum.thresholds,
                            "min_lesson_length": self.curriculum.min_lesson,
+                           "max_lesson_length": self.curriculum.max_lesson,
                            "round_seconds": self.curriculum.round_seconds},
-            "self_play": {"enabled": not self.args.no_self_play, **self.self_play.state()},
-            "ref_agents": self.args.ref_agents,
+            "self_play": {"enabled": not self.args.no_self_play, "start_stage": self.self_play.start_stage,
+                          **self.self_play.state()},
             "args": vars(self.args), "device": str(self.device), "git_commit": git_commit(),
             "versions": {"python": platform.python_version(), "torch": torch.__version__,
                          "numpy": np.__version__, "gymnasium": __import__("gymnasium").__version__},
@@ -204,6 +225,10 @@ class TrainingRun:
         keys = [k for k in ("td_loss", "q_values", "epsilon", "policy_loss", "value_loss", "entropy", "approx_kl",
                             "explained_variance") if k in extra]
         tail = " ".join(f"{k}={extra[k]:.4g}" for k in keys)
+        self.progress_csv.write({"step": step, "minutes": round(timer.elapsed() / 60.0, 3), "sps": round(sps, 1),
+                                 "stage": cur.stage, "smoothed_reward": cur.smoothed(),
+                                 "stage_round_seconds": cur.round_seconds[min(cur.stage, len(cur.round_seconds) - 1)],
+                                 "snapshots": self.self_play.total_added, **summary, **extra})
         self.logger.info(
             f"step {step:>9,} | {sps:6.0f} sps | stage {cur.stage} | "
             f"return {summary.get('ep_return', float('nan')):+.3f} | win {summary.get('win_rate', float('nan')):.2f} | "
@@ -212,10 +237,14 @@ class TrainingRun:
 
     def on_stage_up(self, step: int) -> None:
         cur = self.curriculum
-        self.logger.info(f"curriculum: stage {cur.stage - 1} -> {cur.stage} at step {step:,} "
+        why = (f"after {cur.max_lesson[cur.stage - 1]} episodes, below the threshold" if cur.forced
+               else "threshold reached")
+        hard = not self.args.no_hard_stage and cur.stage == 3
+        self.logger.info(f"curriculum: stage {cur.stage - 1} -> {cur.stage} at step {step:,}, {why} "
                          f"(round length {cur.round_seconds[min(cur.stage, len(cur.round_seconds) - 1)]:.0f} s)"
-                         + (" - self-play starts" if cur.stage == 3 else ""))
-        self.writer.add_text("curriculum/events", f"stage {cur.stage} at step {step}", step)
+                         + (" - hard CPUs" if hard else "")
+                         + (" - self-play starts" if cur.stage == self.self_play.start_stage else ""))
+        self.writer.add_text("curriculum/events", f"stage {cur.stage} at step {step} ({why})", step)
 
     def on_snapshot(self, pool: SelfPlayPool, step: int) -> None:
         self.writer.add_scalar("self_play/pool_size", len(pool.snapshots), step)
@@ -235,7 +264,7 @@ class TrainingRun:
             while self.next_eval <= step:
                 self.next_eval += self.args.eval_interval
         t0 = time.time()
-        opps = [o for o in self.args.eval_opponents.split(",") if o] + self.refs
+        opps = [o for o in self.args.eval_opponents.split(",") if o]
         res = evaluate_policy(agent, opps, self.args.eval_matches, seed=777, env_kwargs=self._eval_kwargs())
         log_to_tensorboard(self.writer, res, step)
         save_json(self.run_dir / "eval" / f"eval_step_{step}.json", res)
@@ -243,6 +272,11 @@ class TrainingRun:
         per = ", ".join(f"{k} {v['match_win_rate']:.0%}" for k, v in res["opponents"].items())
         self.logger.info(f"eval @ {step:,}: score {o['score']:.3f} | match win: {per} ({time.time() - t0:.0f} s)")
         self.eval_history.append({"step": step, **o})
+        self.last_eval_step = step
+        self.eval_csv.write({"step": step, "score": o["score"], "mean_match_win_rate": o["mean_match_win_rate"],
+                             "mean_round_win_rate": o["mean_round_win_rate"],
+                             **{f"match_win_{k}": v["match_win_rate"] for k, v in res["opponents"].items()},
+                             **{f"round_win_{k}": v["round_win_rate"] for k, v in res["opponents"].items()}})
         if o["score"] > self.best_score:
             self.best_score = o["score"]
             self.save(agent, step, self.run_dir / "checkpoints" / "best.pt", extra={"eval": res})
@@ -264,22 +298,12 @@ class TrainingRun:
         torch.save(state, path)
 
 
-def load_refs(spec: str, logger=None):
-    """Reference agents (fixed opponents for evaluation): 'name=path,...'. Missing files are skipped."""
-    from agents import load_agent
-    refs = []
-    for item in [x for x in (spec or "").split(",") if x.strip()]:
-        name, _, path = item.partition("=")
-        p = Path(path)
-        if not p.is_absolute():
-            p = RL_DIR / p
-        if not p.exists():
-            if logger:
-                logger.warning(f"reference agent {name}: {p} not found, skipped")
-            continue
-        policy, st = load_agent(p, "cpu")
-        refs.append(freeze(policy, name.strip(), st.get("step", 0), epsilon=0.0))
-    return refs
+PROGRESS_COLUMNS = ("step", "minutes", "sps", "stage", "smoothed_reward", "stage_round_seconds", "snapshots",
+                    "ep_return", "ep_decisions", "round_seconds", "win_rate", "loss_rate", "draw_rate",
+                    "damage_dealt", "damage_taken", "attacks_per_round", "whiff_rate", "hit_share", "blocks_per_round",
+                    "low_attack_share", "follow_up_after_hit", "follow_up_after_block",
+                    "policy_loss", "value_loss", "entropy", "approx_kl", "explained_variance",
+                    "td_loss", "q_values", "epsilon")
 
 
 def main(argv=None) -> int:
@@ -294,25 +318,30 @@ def main(argv=None) -> int:
                       timeout_draw_reward=args.timeout_draw_reward, double_ko_reward=args.double_ko_reward,
                       self_play_share=args.self_play_share, self_play_latest_share=args.self_play_latest_share,
                       dummy_counter_chance=args.dummy_counter_chance,
-                      dummy_counter_follow_up_chance=args.dummy_counter_follow_up_chance)
+                      dummy_counter_follow_up_chance=args.dummy_counter_follow_up_chance,
+                      hard_stage=not args.no_hard_stage)
     run = TrainingRun(args, cfg, env_kwargs)
     run.write_config()
     log = run.logger
     log.info(f"run {run.run_dir.name}: CleanRL {args.algo.upper()} for {cfg.total_timesteps:,} steps on {run.device}, "
              f"{cfg.num_envs} envs, opponent {args.opponent}")
     log.info(f"{args.algo} config: {dataclasses.asdict(cfg)}")
-    log.info(f"reference agents: {[r.name for r in run.refs] or 'none'}; self-play "
-             f"{'off' if args.no_self_play else f'from stage 3, snapshot every {args.snapshot_interval:,} steps'}")
+    sp = run.self_play
+    log.info(f"curriculum: {'with' if not args.no_hard_stage else 'without'} the hard stage; self-play "
+             f"{'off' if args.no_self_play else f'from stage {sp.start_stage}, snapshot every {args.snapshot_interval:,} steps'}"
+             "; evaluation vs scripted opponents only")
 
     t0 = time.time()
     agent = TRAINERS[args.algo](cfg, env_kwargs, run, seed=args.seed)
     train_minutes = (time.time() - t0) / 60.0
     final_step = run.final_step or cfg.total_timesteps
+    if args.eval_interval > 0 and run.last_eval_step != final_step:
+        run.maybe_evaluate(agent, final_step, force=True)   # the end of the run can also become best.pt
     run.save(agent, final_step, run.run_dir / "checkpoints" / "final.pt")
     log.info(f"training done in {train_minutes:.1f} min")
 
     # ---------------- final evaluation: the trained agent (final and best) and the baselines, same matches
-    opps = [o for o in args.final_eval_opponents.split(",") if o] + run.refs
+    opps = [o for o in args.final_eval_opponents.split(",") if o]
     if args.final_eval_matches > 0 and opps:
         log.info(f"final evaluation: {args.final_eval_matches} matches x {len(opps)} opponents")
         ek = run._eval_kwargs()
@@ -344,6 +373,8 @@ def main(argv=None) -> int:
                                              "curriculum_stage": run.curriculum.stage,
                                              "best_eval_score": run.best_score, "eval_history": run.eval_history,
                                              "self_play": run.self_play.state()})
+    run.progress_csv.close()
+    run.eval_csv.close()
     run.writer.close()
     return 0
 

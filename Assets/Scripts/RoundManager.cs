@@ -76,18 +76,6 @@ public class RoundManager : MonoBehaviour
     public BaseFighter GetFighter(int i) => Fighter(i);
     public bool IsTrainingMode => trainingMode;
 
-    // RL training arena: no pauses (no intro, no K.O. / winner screens), matches restart by themselves, no frame advantage log.
-    // The rules of the fight itself are unchanged. Call before the match starts (MatchSetup does).
-    public void ConfigureForAgentTraining()
-    {
-        introDelay = 0f;
-        roundOverDelay = 0f;
-        matchOverDelay = 0f;
-        autoRestartMatch = true;
-        logFrameAdvantage = false;
-        trainingMode = false;   // real rounds with KOs and a timer (the dummy "training mode" never ends a round)
-    }
-
     // Training: endless fight against the dummy. Call before the match starts (MatchSetup does).
     public void SetTrainingMode(bool on) => trainingMode = on;
 

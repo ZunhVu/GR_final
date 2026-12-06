@@ -1,4 +1,5 @@
-"""Shared pieces for the CleanRL trainers: vector envs, episode logging, curriculum, devices."""
+"""Shared pieces for the CleanRL trainers: episode logging, CSV logs, curriculum, devices.
+The gymnasium envs and vector envs are in fightenv.vector (make_vec_env, finished_episodes)."""
 from __future__ import annotations
 
 import json
@@ -7,13 +8,13 @@ import sys
 import time
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import gymnasium as gym
 import numpy as np
 import torch
 
-from fightenv import make_env
+from fightenv import finished_episodes, make_vec_env  # noqa: F401 (used by the trainers)
 
 def resolve_device(name: str) -> torch.device:
     if name == "auto":
@@ -21,51 +22,33 @@ def resolve_device(name: str) -> torch.device:
     return torch.device(name)
 
 
-# --------------------------------------------------------------------------------------------- vector envs
-
-def make_vec_env(num_envs: int, env_kwargs: Dict[str, Any], seed: int, async_envs: bool = False,
-                 flat_actions: bool = False) -> gym.vector.VectorEnv:
-    """N copies of the game. SAME_STEP autoreset: a finished env is reset inside step(), and its last observation
-    and episode stats are in info["final_obs"] / info["final_info"]."""
-    def thunk(i: int) -> Callable[[], gym.Env]:
-        def f() -> gym.Env:
-            env = make_env(flat_actions=flat_actions, **env_kwargs)
-            env.action_space.seed(seed + i)
-            return env
-        return f
-    fns = [thunk(i) for i in range(num_envs)]
-    mode = gym.vector.AutoresetMode.SAME_STEP
-    if async_envs and num_envs > 1:
-        return gym.vector.AsyncVectorEnv(fns, autoreset_mode=mode, context="spawn")
-    return gym.vector.SyncVectorEnv(fns, autoreset_mode=mode)
-
-
-def finished_episodes(infos: Dict[str, Any], dones: np.ndarray) -> List[Dict[str, Any]]:
-    """Episode stats of the envs that finished this step (vector-env info layout)."""
-    out = []
-    if not np.any(dones):
-        return out
-    fi = infos.get("final_info")
-    if fi is None:
-        return out
-    stats = fi.get("episode_stats")
-    present = fi.get("_episode_stats")
-    if stats is None:
-        return out
-    for i in np.nonzero(dones)[0]:
-        if present is None or present[i]:
-            if isinstance(stats, dict):   # gymnasium merges dict infos into a dict of per-env arrays
-                out.append({k: _scalar(v[i]) for k, v in stats.items() if not k.startswith("_")})
-            else:
-                out.append(stats[i])
-    return out
-
-
-def _scalar(v):
-    return v.item() if hasattr(v, "item") else v
-
-
 # --------------------------------------------------------------------------------------------- logging
+
+class CsvLog:
+    """A CSV file with a fixed header (taken from the first row unless given), flushed after every row, so it can be
+    read (pandas, Excel) while training runs. Missing values are left empty."""
+
+    def __init__(self, path: Path, columns: Optional[Sequence[str]] = None):
+        self.path = Path(path)
+        self.columns = list(columns) if columns else None
+        self._f = None
+        self._w = None
+
+    def write(self, row: Dict[str, Any]) -> None:
+        import csv
+        if self._w is None:
+            self.columns = self.columns or list(row)
+            self._f = open(self.path, "w", newline="", encoding="utf-8")
+            self._w = csv.writer(self._f)
+            self._w.writerow(self.columns)
+        self._w.writerow(["" if row.get(c) is None else row.get(c) for c in self.columns])
+        self._f.flush()
+
+    def close(self) -> None:
+        if self._f is not None:
+            self._f.close()
+            self._f = None
+
 
 def setup_logger(run_dir: Path, name: str = "fight_rl") -> logging.Logger:
     logger = logging.getLogger(f"{name}.{run_dir.name}")
@@ -146,13 +129,18 @@ class EpisodeMonitor:
 # --------------------------------------------------------------------------------------------- curriculum
 
 class Curriculum:
-    """config/fighter.yaml: the stage goes up once the smoothed episode reward passes the lesson threshold.
-    Stages: 0 idle dummy, 1 block/attack dummy, 2 random-style CPU, 3 self-play (+ the scripted opponents)."""
+    """The stage goes up once the smoothed episode reward passes the lesson threshold (after min_lesson_length
+    episodes in the stage), or after max_lesson_length episodes (0 = no limit) even below it.
+    Stages: 0 idle dummy, 1 block/attack dummy, 2 random-style CPU, 3 hard CPUs, 4 self-play (+ the scripted
+    opponents). Without the hard stage, self-play is stage 3."""
 
-    def __init__(self, thresholds=(1.5, 0.8, 1.0), min_lesson_length=(200, 500, 500),
-                 round_seconds=(30.0, 45.0, 100.0, 100.0), window: int = 100, enabled: bool = True):
+    def __init__(self, thresholds=(1.5, 0.8, 1.0, 1.0), min_lesson_length=(200, 500, 500, 500),
+                 round_seconds=(30.0, 45.0, 100.0, 100.0, 100.0), window: int = 100, enabled: bool = True,
+                 max_lesson_length=(0, 0, 0, 1500)):
         self.thresholds = list(thresholds)
         self.min_lesson = list(min_lesson_length)
+        self.max_lesson = list(max_lesson_length) + [0] * (len(self.thresholds) - len(max_lesson_length))
+        self.forced = False            # the last stage-up came from max_lesson_length, not the threshold
         self.round_seconds = list(round_seconds)
         self.window = window
         self.enabled = enabled
@@ -170,8 +158,11 @@ class Curriculum:
             return False
         self.rewards.append(ep_return)
         self.lesson_episodes += 1
-        if (self.lesson_episodes >= self.min_lesson[self.stage] and len(self.rewards) >= min(self.window, 20)
-                and float(np.mean(self.rewards)) >= self.thresholds[self.stage]):
+        passed = (self.lesson_episodes >= self.min_lesson[self.stage] and len(self.rewards) >= min(self.window, 20)
+                  and float(np.mean(self.rewards)) >= self.thresholds[self.stage])
+        cap = self.max_lesson[self.stage]
+        if passed or (cap > 0 and self.lesson_episodes >= cap):
+            self.forced = not passed
             self.stage += 1
             self.rewards.clear()
             self.lesson_episodes = 0

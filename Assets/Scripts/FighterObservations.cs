@@ -2,8 +2,8 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // The RL agent's observations: 47 numbers seen from one fighter's side (+ = toward the opponent).
-// One copy of this code serves FighterAgent (ML-Agents) and NeuralOpponent (the trained PPO / DQN networks in the
-// game); rl/fightenv/env.py builds the same numbers in Python, which is what the networks were trained on.
+// Used by NeuralOpponent (the trained PPO / DQN networks in the game); rl/fightenv/env.py builds the same numbers in
+// Python, which is what the networks were trained on.
 //
 //   general (3)      time left, own health, opponent health
 //   distances (5)    distance, wall behind each fighter, "would my stab / low stab reach right now"

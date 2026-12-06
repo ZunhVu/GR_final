@@ -60,7 +60,7 @@ class Match:
         return cls(p1, p2, **kwargs)
 
     def configure_for_agent_training(self) -> None:
-        """RoundManager.ConfigureForAgentTraining: no pauses, auto restart."""
+        """Training setup: no pauses, auto restart."""
         self.intro_ticks = 0
         self.round_over_ticks = 1
         self.match_over_ticks = 1

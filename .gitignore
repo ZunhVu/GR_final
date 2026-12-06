@@ -100,8 +100,9 @@ Thumbs.db
 # Match logs written by MatchRecorder (test matches; commit real evaluation logs from a separate folder)
 /MatchLogs/
 
-# ML-Agents training output (models, checkpoints, TensorBoard logs)
-/results/
+# Decision logs written by NeuralOpponent (AgentDecisionReport)
+/AgentLogs/
+
 
 # Python RL pipeline (rl/): training runs, evaluation reports, caches
 /rl/runs/

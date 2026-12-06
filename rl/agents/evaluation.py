@@ -1,30 +1,41 @@
-"""Evaluation: play full first-to-2 matches (100 s rounds) against a fixed set of opponents and measure the agent.
+"""Evaluation: full first-to-2 matches (100 s rounds) against fixed opponents, played in a gymnasium vector env.
 
 Any policy with act(obs [N,47], branch_masks [N,8], deterministic) -> actions [N,3] can be evaluated, plus
 baselines: "random" (uniform valid actions), "idle" (never presses anything) and "cpu" (the ScriptedCPU playing
 the agent's side, i.e. the rule-based AI the RL agent is meant to beat).
 
-Opponents are the env's scripted opponents by name, or other agents: a FrozenPolicy (agents/selfplay.py) plays the
-opponent's fighter and shows up in the results as "agent:<name>".
+Opponents are the env's scripted opponents, by name. Trained agents never play each other (or earlier agents):
+each one is measured only against the same fixed scripted opponents, so PPO and DQN can be compared.
+Each opponent gets exactly n_matches matches: env i of the vector env plays its share, seeded seed + i, so every
+policy evaluated with the same seed meets the same opponent behaviour.
+
+Outputs: write_report() -> eval_results.json (every metric), eval_results.csv (one row per policy x opponent),
+eval_report.md (tables); log_to_tensorboard() -> scalars <prefix>/<opponent>/<metric>.
 """
 from __future__ import annotations
 
+import csv
+import json
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from fightenv import BRANCHES, FightingEnv
+from fightenv import BRANCHES, finished_episodes, make_vec_env
 from fightsim import ScriptedCPU
 
-EVAL_OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "random")
-# The best checkpoint is the one with the best mean match win rate against these and against every "agent:" opponent
-SCORE_OPPONENTS = ("cpu", "cpu_random", "dummy_block")
+EVAL_OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "cpu_random_fast", "cpu_punisher",
+                  "random")
+# The best checkpoint is the one with the best mean match win rate against these
+SCORE_OPPONENTS = ("cpu", "cpu_random", "dummy_block", "cpu_punisher")
+AGENT_OPPONENTS = ("self_play", "policy", "curriculum")   # not evaluation opponents
 
 
 def opponent_label(opponent) -> str:
-    return opponent if isinstance(opponent, str) else f"agent:{opponent.name}"
+    if not isinstance(opponent, str) or opponent in AGENT_OPPONENTS:
+        raise ValueError(f"evaluation opponents are scripted opponents (by name), not agents: {opponent!r}")
+    return opponent
 
 
 # ----------------------------------------------------------------------------- baselines
@@ -73,53 +84,33 @@ class ScriptedCPUPolicy:
 BASELINES = {"random": RandomPolicy, "idle": IdlePolicy, "cpu": ScriptedCPUPolicy}
 
 
-# ----------------------------------------------------------------------------- running matches
+# ----------------------------------------------------------------------------- playing matches
 
 def play_matches(policy, opponent: str, n_matches: int, seed: int = 0, n_parallel: int = 8,
                  deterministic: Optional[bool] = None, env_kwargs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Play n_matches full matches against one opponent (a name or a FrozenPolicy); one stats dict per match."""
-    env_kwargs = dict(env_kwargs or {})
-    if isinstance(opponent, str):
-        env_kwargs.update(opponent=opponent, episode="match")
-    else:
-        env_kwargs.update(opponent="policy", opponent_policy=opponent, episode="match")
-    env_kwargs.setdefault("round_seconds", 100.0)
+    """Play n_matches full matches against one scripted opponent (by name); one stats dict per match."""
+    kw = dict(env_kwargs or {})
+    kw.update(opponent=opponent_label(opponent), episode="match")
+    kw.setdefault("round_seconds", 100.0)
     det = getattr(policy, "eval_deterministic", True) if deterministic is None else deterministic
-    n_parallel = max(1, min(n_parallel, n_matches))
-    envs = [FightingEnv(**env_kwargs) for _ in range(n_parallel)]
-    started = 0
-    obs = [None] * n_parallel
-    masks = [None] * n_parallel
-    returns = np.zeros(n_parallel)
-    active = [False] * n_parallel
-
-    def start(i: int) -> None:
-        nonlocal started
-        if getattr(policy, "controls_fighter", False):
-            envs[i].set_agent_override(policy.controller(started))
-        obs[i], info = envs[i].reset(seed=seed * 100_003 + started)
-        masks[i] = info["action_mask"]
-        returns[i] = 0.0
-        active[i] = True
-        started += 1
-
-    for i in range(n_parallel):
-        start(i)
+    n_envs = max(1, min(n_parallel, n_matches))
+    quota = np.array([n_matches // n_envs + (i < n_matches % n_envs) for i in range(n_envs)])
+    envs = make_vec_env(n_envs, kw, seed=seed)
+    if getattr(policy, "controls_fighter", False):
+        for i, e in enumerate(envs.envs):
+            e.get_wrapper_attr("set_agent_override")(policy.controller(i))
+    obs, info = envs.reset(seed=seed)
+    done_count = np.zeros(n_envs, dtype=int)
     results: List[Dict[str, Any]] = []
-    while any(active):
-        idx = [i for i in range(n_parallel) if active[i]]
-        acts = policy.act(np.stack([obs[i] for i in idx]), np.stack([masks[i] for i in idx]), det)
-        for j, i in enumerate(idx):
-            o, r, term, trunc, info = envs[i].step(acts[j])
-            returns[i] += r
-            obs[i], masks[i] = o, info["action_mask"]
-            if term or trunc:
-                st = dict(info["episode_stats"])
-                st["return"] = float(returns[i])
-                results.append(st)
-                active[i] = False
-                if started < n_matches:
-                    start(i)
+    while np.any(done_count < quota):
+        acts = policy.act(obs, info["action_mask"], det)
+        obs, _, term, trunc, info = envs.step(acts)
+        for ep in finished_episodes(info, np.logical_or(term, trunc)):
+            i = ep["env"]
+            if done_count[i] < quota[i]:
+                done_count[i] += 1
+                results.append(ep)
+    envs.close()
     return results
 
 
@@ -179,7 +170,7 @@ def evaluate_policy(policy, opponents: Sequence[Any] = EVAL_OPPONENTS, n_matches
     for opp in opponents:
         per_opp[opponent_label(opp)] = summarize_matches(play_matches(policy, opp, n_matches, seed, n_parallel,
                                                                       deterministic, env_kwargs))
-    score_opps = [o for o in per_opp if o in SCORE_OPPONENTS or o.startswith("agent:")] or list(per_opp)
+    score_opps = [o for o in per_opp if o in SCORE_OPPONENTS] or list(per_opp)
     overall = {
         "mean_match_win_rate": float(np.mean([v["match_win_rate"] for v in per_opp.values()])),
         "mean_round_win_rate": float(np.mean([v["round_win_rate"] for v in per_opp.values()])),
@@ -231,10 +222,25 @@ def markdown_table(named: Dict[str, Dict[str, Any]], columns=MAIN_COLUMNS) -> st
     return "\n".join(rows)
 
 
+def write_csv(named: Dict[str, Dict[str, Any]], path: Path) -> None:
+    """One row per policy x opponent, every metric of summarize_matches."""
+    keys: List[str] = []
+    for res in named.values():
+        for s in res["opponents"].values():
+            keys += [k for k in s if k not in keys and k != "match_win_rate_ci95"]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["policy", "opponent"] + keys + ["match_win_ci95_low", "match_win_ci95_high"])
+        for name, res in named.items():
+            for opp, s in res["opponents"].items():
+                ci = s.get("match_win_rate_ci95", ["", ""])
+                w.writerow([name, opp] + [s.get(k, "") for k in keys] + list(ci))
+
+
 def write_report(named: Dict[str, Dict[str, Any]], out_dir: Path, title: str = "Evaluation") -> Path:
-    import json
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "eval_results.json").write_text(json.dumps(named, indent=2), encoding="utf-8")
+    write_csv(named, out_dir / "eval_results.csv")
     any_res = next(iter(named.values()))
     lines = [f"# {title}", "",
              f"Full matches (first to 2 rounds, 100 s rounds), {any_res['overall']['matches_per_opponent']} matches per "

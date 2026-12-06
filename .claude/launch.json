@@ -6,6 +6,12 @@
       "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
       "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir", "rl/runs", "--port", "6006", "--reload_interval", "15"],
       "port": 6006
+    },
+    {
+      "name": "tensorboard-v2-hard",
+      "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
+      "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir_spec", "ppo_v2_hard:rl/runs/ppo_v2_hard/tb,dqn_v2_hard:rl/runs/dqn_v2_hard/tb", "--port", "6007", "--reload_interval", "15"],
+      "port": 6007
     }
   ]
 }

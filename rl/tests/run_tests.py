@@ -350,25 +350,143 @@ def self_play_opponent_sees_its_own_side():
 
 
 @test
-def curriculum_stage_3_uses_the_snapshot_pool():
+def curriculum_self_play_stage_uses_the_snapshot_pool():
     from fightenv import FightingEnv
 
     class Still:
-        name = "still"
+        def __init__(self, name):
+            self.name = name
 
         def act_one(self, obs, mask, rng):
             return 0, 0, 0
 
-    env = FightingEnv(opponent="curriculum", curriculum_stage=3, self_play_share=1.0, round_seconds=5)
-    env.reset(seed=0)
-    assert env.opponent_name in ("dummy_idle", "dummy_block", "dummy_attack", "cpu_random"), \
-        "an empty pool falls back to the scripted opponents"
-    env.set_self_play_pool([Still(), Still()], latest_share=0.5)
+    scripted = ("dummy_idle", "dummy_block", "dummy_attack", "cpu_random", "cpu_random_fast", "cpu_punisher")
+    for stage, hard in ((4, True), (3, False)):       # self-play: stage 4, or 3 without the hard stage (v2)
+        env = FightingEnv(opponent="curriculum", curriculum_stage=stage, self_play_share=1.0, round_seconds=5,
+                          hard_stage=hard)
+        env.reset(seed=0)
+        assert env.opponent_name in scripted, "an empty pool falls back to the scripted opponents"
+        env.set_self_play_pool([Still("a"), Still("b")], latest_share=0.5)
+        names = set()
+        for k in range(30):
+            env.reset(seed=k)
+            names.add(env.opponent_name)
+        assert names == {"self_latest", "self_past"}, names
+
+
+@test
+def curriculum_hard_stage_plays_the_hard_cpus():
+    from fightenv import FightingEnv
+    env = FightingEnv(opponent="curriculum", curriculum_stage=3, earlier_stage_chance=0.0, round_seconds=5)
     names = set()
-    for k in range(30):
+    for k in range(40):
         env.reset(seed=k)
         names.add(env.opponent_name)
-    assert names == {"self_latest", "self_past"}, names
+    assert names == {"cpu_punisher", "cpu_random_fast", "cpu_random"}, names
+    fast = env._opponent("cpu_random_fast")
+    for _ in range(20):
+        fast.randomize_personality()
+        assert 2 <= fast.p.reaction_ticks <= 6
+
+
+@test
+def punisher_beats_the_scripted_cpu():
+    from fightenv import FightingEnv
+    from fightsim import PunisherCPU
+    env = FightingEnv(opponent="cpu", episode="round", round_seconds=60)
+    env.set_agent_override(PunisherCPU(seed=5))
+    wins = 0
+    for k in range(20):
+        env.reset(seed=k)
+        done = False
+        while not done:
+            _, _, te, tr, info = env.step((0, 0, 0))
+            done = te or tr
+        wins += info["episode_stats"]["round_winner"] == 1
+    assert wins >= 12, wins
+
+
+@test
+def curriculum_hard_stage_has_a_round_limit_and_self_play_starts_after_it():
+    from agents.common import Curriculum
+    cur = Curriculum(thresholds=(0.0, 0.0, 0.0, 9.0), min_lesson_length=(1, 1, 1, 1),
+                     max_lesson_length=(0, 0, 0, 30), window=1)
+    for _ in range(3):
+        cur.add(1.0)
+    assert cur.stage == 3 and not cur.forced
+    for k in range(29):
+        assert not cur.add(-1.0)                 # far below the threshold
+    assert cur.add(-1.0) and cur.stage == 4 and cur.forced and cur.final
+    import train as train_mod
+    for extra, sp_stage, n in (([], 4, 4), (["--no-hard-stage"], 3, 3)):
+        run = train_mod.TrainingRun(train_mod.parse_args(["--algo", "ppo", "--runs-dir", tempfile.mkdtemp(),
+                                                          *extra]), None, {})
+        assert run.self_play.start_stage == sp_stage and len(run.curriculum.thresholds) == n
+        assert len(run.curriculum.round_seconds) == n + 1
+        run.writer.close()
+
+
+@test
+def evaluation_never_plays_another_agent():
+    from agents.evaluation import EVAL_OPPONENTS, RandomPolicy, evaluate_policy, play_matches
+    from agents.selfplay import freeze
+    from agents.cleanrl_ppo import Args, PPOPolicy
+    import torch
+    assert "cpu_punisher" in EVAL_OPPONENTS and "cpu_random_fast" in EVAL_OPPONENTS
+    other = freeze(PPOPolicy(Args(hidden_size=16), torch.device("cpu")), "other_agent")
+    for bad in (other, "policy", "self_play"):
+        try:
+            play_matches(RandomPolicy(), bad, 1)
+        except ValueError:
+            continue
+        raise AssertionError(f"evaluation played against {bad!r}")
+    res = evaluate_policy(RandomPolicy(), ("cpu_punisher",), 1)
+    assert list(res["opponents"]) == ["cpu_punisher"]
+    import train as train_mod
+    assert not hasattr(train_mod, "load_refs") and "--ref-agents" not in train_mod.parse_args.__code__.co_consts
+
+
+# ----------------------------------------------------------------------------- gymnasium plumbing
+
+@test
+def gymnasium_make_and_vector_env():
+    import gymnasium as gym
+    from gymnasium.utils.env_checker import check_env
+    import fightenv
+    env = gym.make("FightingGame-v0", opponent="cpu")
+    check_env(env.unwrapped, skip_render_check=True)
+    assert env.action_space == gym.spaces.MultiDiscrete([3, 2, 3])
+    flat = gym.make("FightingGameFlat-v0", opponent="cpu")
+    assert flat.action_space == gym.spaces.Discrete(18)
+    flat.reset(seed=0)
+    flat.step(17)
+    # vector env: SAME_STEP autoreset, episode return from RecordEpisodeStatistics == sum of rewards
+    envs = fightenv.make_vec_env(3, {"opponent": "dummy_idle", "round_seconds": 3}, seed=0)
+    envs.call("set_curriculum", 2, 10.0)          # configuration calls reach the env through the wrappers
+    obs, info = envs.reset(seed=0)
+    assert obs.shape == (3, 47) and info["action_mask"].shape == (3, 8)
+    rng = np.random.default_rng(0)
+    ret, eps = np.zeros(3), []
+    for _ in range(200):
+        obs, r, te, tr, info = envs.step(rng.integers(0, [3, 2, 2], size=(3, 3)))
+        ret += r
+        for ep in fightenv.finished_episodes(info, te | tr):
+            assert abs(ep["return"] - ret[ep["env"]]) < 1e-5, (ep, ret)
+            assert ep["length"] == ep["decisions"] and ep["opponent"] == "dummy_idle"
+            ret[ep["env"]] = 0.0
+            eps.append(ep)
+    assert len(eps) >= 3, len(eps)
+    envs.close()
+
+
+@test
+def evaluation_plays_exactly_n_matches():
+    from agents.evaluation import IdlePolicy, ScriptedCPUPolicy, evaluate_policy, play_matches
+    ms = play_matches(IdlePolicy(), "dummy_idle", 5, seed=3, n_parallel=3)
+    assert len(ms) == 5 and all(m["match_winner"] in (-1, 0, 1) for m in ms)
+    res = evaluate_policy(ScriptedCPUPolicy(), ["dummy_idle"], 4, seed=1, n_parallel=2)
+    s = res["opponents"]["dummy_idle"]
+    assert s["matches"] == 4 and s["match_win_rate"] == 1.0, s     # the CPU beats a dummy that never moves
 
 
 # ----------------------------------------------------------------------------- algorithms
@@ -411,10 +529,18 @@ def dqn_and_ppo_train_briefly_and_reload():
                                  "--checkpoint-interval", "512", *extra])
             assert rc == 0
             run = Path(d) / f"t_{algo}"
-            for f in ("config.json", "train.log", "summary.json", "final_eval/eval_report.md",
-                      "checkpoints/final.pt", "checkpoints/best.pt"):
+            for f in ("config.json", "train.log", "progress.csv", "summary.json", "eval/eval_history.csv",
+                      "eval/eval_step_512.json", "final_eval/eval_report.md", "final_eval/eval_results.json",
+                      "final_eval/eval_results.csv", "checkpoints/final.pt", "checkpoints/best.pt"):
                 assert (run / f).exists(), f"{algo}: missing {f}"
             assert list((run / "tb").glob("events.out.tfevents.*")), "no TensorBoard events"
+            import csv
+            rows = list(csv.DictReader(open(run / "progress.csv", encoding="utf-8")))
+            assert len(rows) >= 2 and rows[-1]["step"] == "1024" and rows[-1]["stage"] != "", rows[-1]
+            evals = list(csv.DictReader(open(run / "eval" / "eval_history.csv", encoding="utf-8")))
+            assert [e["step"] for e in evals] == ["512", "1024"] and "match_win_dummy_idle" in evals[0], evals
+            report = (run / "final_eval" / "eval_report.md").read_text(encoding="utf-8")
+            assert "agent:" not in report, "an agent played another agent"
             agent, _ = load_agent(run / "checkpoints" / "final.pt")
             a = agent.act(np.zeros((2, 47), np.float32), np.ones((2, 8), bool))
             assert a.shape == (2, 3)
