@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import traceback
@@ -547,6 +548,51 @@ def dqn_and_ppo_train_briefly_and_reload():
             for h in list(__import__("logging").getLogger(f"fight_rl.t_{algo}").handlers):
                 h.close()
         del torch
+
+
+
+@test
+def hpsearch_plan_builds_valid_settings():
+    import hpsearch
+    from agents import CONFIGS
+    from agents.cleanrl_dqn import QNetwork
+    for algo in ("ppo", "dqn"):
+        plan = hpsearch.make_plan(algo, 30, seed=1)
+        assert plan == hpsearch.make_plan(algo, 30, seed=1), "the plan must be reproducible"
+        assert len({str(sorted(p.items())) for p in plan}) == len(plan), "duplicate trials"
+        d = hpsearch.to_settings(algo, plan[0])
+        cfg = CONFIGS[algo](**d)   # trial 0 = the current defaults
+        assert all(getattr(cfg, k) == getattr(CONFIGS[algo](), k) for k in d), d
+        for params in plan:
+            s = hpsearch.to_settings(algo, params)
+            cfg = CONFIGS[algo](**s)
+            if algo == "ppo":
+                assert (cfg.num_envs * cfg.num_steps) % cfg.num_minibatches == 0, s
+            else:
+                net = QNetwork(hidden_sizes=cfg.hidden_sizes)
+                assert net(__import__("torch").zeros(2, 47)).shape == (2, 18)
+
+
+@test
+def stop_at_step_ends_early_with_the_full_schedule():
+    import train as train_mod
+    with tempfile.TemporaryDirectory() as d:
+        rc = train_mod.main(["--algo", "dqn", "--total-steps", "100000", "--stop-at-step", "600", "--runs-dir", d,
+                             "--run-name", "t_stop", "--device", "cpu", "--eval-interval", "0", "--log-interval", "200",
+                             "--final-eval-matches", "1", "--final-eval-opponents", "dummy_idle",
+                             "--final-eval-baselines", "", "--no-final-eval-best", "--set", "hidden_sizes=32,32"])
+        assert rc == 0
+        run = Path(d) / "t_stop"
+        summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+        assert summary["steps"] == 600, summary["steps"]
+        import csv
+        rows = list(csv.DictReader(open(run / "progress.csv", encoding="utf-8")))
+        eps = float(rows[-1]["epsilon"])   # epsilon follows the 100k-step schedule, not a 600-step one
+        assert eps > 0.9, eps
+        results = json.loads((run / "final_eval" / "eval_results.json").read_text(encoding="utf-8"))
+        assert list(results) == ["dqn (final)"], list(results)
+        for h in list(__import__("logging").getLogger("fight_rl.t_stop").handlers):
+            h.close()
 
 
 def main() -> int:

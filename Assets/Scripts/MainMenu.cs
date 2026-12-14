@@ -57,6 +57,7 @@ public class MainMenu : MonoBehaviour
     private void ShowModes(bool show)
     {
         if (show) modesOpenedFrame = Time.frameCount;
+        SoundManager.Play(SoundManager.Sfx.Button);
         if (modePage != null) modePage.SetActive(show);
         if (mainPage != null) mainPage.SetActive(!show);
 
@@ -68,6 +69,7 @@ public class MainMenu : MonoBehaviour
     private void Play(GameMode mode)
     {
         if (Time.frameCount <= modesOpenedFrame + 1) return;   // the same click / Enter that opened the page
+        SoundManager.Play(SoundManager.Sfx.Button);
         MatchSettings.mode = mode;
         MatchSettings.ClearPicks();   // start with fresh picks
         SceneManager.LoadScene(characterSelectScene);

@@ -1,8 +1,12 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Turns keyboard/gamepad input (the "Walk" and "Attack" actions) into fighter commands.
+// Turns keyboard/gamepad input (the "Walk" and "Light Attack" actions) into fighter commands.
+// ("Heavy Attack", on K, is in the Input Actions asset but not used yet.)
 // MatchSetup adds it to the human player's fighter and calls Init with the project's Input Actions asset.
+// Attack alone = the normal attack (the crouching one while holding down). Forward + attack = the follow-up when it is
+// available (right after a Stab / Low Stab hit or was blocked); otherwise it is the normal attack too. So after an
+// attack connects, the player can choose another normal attack or the follow-up, like the RL agents and the CPU.
 public class PlayerController : MonoBehaviour, IFighterController
 {
     [Tooltip("Only needed for a fighter placed by hand; MatchSetup passes it in through Init")]
@@ -17,6 +21,7 @@ public class PlayerController : MonoBehaviour, IFighterController
     private bool attackPressed;    // set by the input event, picked up on the next tick
     private int bufferLeft;        // ticks the latest press is still valid for
     private int serialAtPress;     // the fighter's AttackSerial when pressed, to see when the attack came out
+    private bool followUpAtPress;  // forward (toward the opponent, not crouching) was held when attack was pressed
 
     private void Awake()
     {
@@ -28,7 +33,7 @@ public class PlayerController : MonoBehaviour, IFighterController
         Unhook();
         actions = inputActions;
         moveAction = actions.FindAction("Walk", true);
-        attackAction = actions.FindAction("Attack", true);
+        attackAction = actions.FindAction("Light Attack", true);   // must match the action name in PlayerInput.inputactions
         moveAction.Enable();
         attackAction.Enable();
         if (isActiveAndEnabled) Hook();
@@ -41,6 +46,7 @@ public class PlayerController : MonoBehaviour, IFighterController
         Unhook();
         attackPressed = false;
         bufferLeft = 0;
+        followUpAtPress = false;
     }
 
     private void Hook()
@@ -72,6 +78,9 @@ public class PlayerController : MonoBehaviour, IFighterController
             attackPressed = false;
             bufferLeft = bufferTicks;
             serialAtPress = serial;
+            // Read at the press and kept for the whole buffer. Forward = the way the fighter faces (as for blocking,
+            // where back = away from it); down-forward is the crouching attack, not the follow-up.
+            followUpAtPress = IsHoldingForward(self, cmd.moveX) && !cmd.crouch;
         }
         else if (serial != serialAtPress)
         {
@@ -81,9 +90,15 @@ public class PlayerController : MonoBehaviour, IFighterController
         if (bufferLeft > 0)
         {
             cmd.attack = 0;
-            cmd.followUp = true;   // pressing attack again after a hit gives the follow-up (only used when it's available)
+            cmd.followUp = followUpAtPress;   // forward + attack: the follow-up (only used when it's available)
             bufferLeft--;
         }
         return cmd;
+    }
+
+    private static bool IsHoldingForward(BaseFighter self, float inputX)
+    {
+        if (self == null || Mathf.Abs(inputX) <= 0.1f) return false;
+        return (inputX > 0f) == self.FacingRight;
     }
 }

@@ -28,12 +28,16 @@ playable in the game as opponents.
 | Data-driven characters (CharacterData assets) | Done |
 | Palette swap for mirror matches | Done |
 | Menu → Character Select → Fight scene flow | Done |
-| Two modes: **Versus** (against the scripted CPU) and **Training** (against the Dummy: no timer, health refills) | Done |
+| Two modes: **Versus** (Player, scripted CPU, PPO or DQN agent on either side) and **Training** (against the Dummy: no timer, health refills) | Done |
 | Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done |
-| Target combo (follow-up), knockdown | Done (the knockdown animation still needs drawing) |
+| Target combo (follow-up), knockdown (fall, lie down, get up) | Done |
 | Match logs (setup + every input + events + stats, enough to replay a match) | Done (the replay player itself isn't written yet) |
+| Music and sound effects (`SoundManager`, files in `Assets/Resources/Sounds`) | Done (14 Dec) |
 | RL agents: PPO and DQN (CleanRL) on a gymnasium env, curriculum, self-play, evaluation, TensorBoard (`rl/`) | Done |
-| Training runs | `ppo_v2_hard` and `dqn_v2_hard` done (2M steps each, one seed; results in `rl/README.md` → Current agents); more seeds next |
+| Hyperparameter search (random search, `rl/hpsearch.py`) | Done (8 Dec): the best settings are now the defaults |
+| Training runs | `ppo_v2_tuned` / `dqn_v2_tuned`, 2M steps each with the tuned settings, one seed each (seed 1, also the seed the search used; results in `rl/README.md` → Current agents). Final runs with seeds 2, 3, 4: not started |
+| Evaluation against the 8 scripted opponents (`rl/evaluate.py`, also run at the end of every training run) | Done |
+| PPO vs DQN head-to-head | **No tool:** the Python code never lets two agents play each other. In Unity two AIs can fight (Versus, no Player), but only in real time |
 | Trained agents in the game (PPO / DQN controller for either side, Inference Engine) | Done |
 | Unity ML-Agents path | Removed (2 Dec): training runs in Python instead. In git history up to commit `d0f61763` |
 
@@ -65,13 +69,13 @@ You can also press Play in **FightingScene** on its own. `MatchSetup` then uses 
 | Hold **away from the opponent** | Block (standing block: stops mid attacks) |
 | Hold **S** | Crouch (can't walk; **S + back** = crouching block, stops mids and lows) |
 | **J** | Attack: the Stab while standing, the crouching attack (e.g. a low) while crouching |
-| **J** again right after a Stab / low stab **hits or is blocked** | Follow-up (target combo): a heavy slash that knocks down |
+| **Forward + J** right after a Stab / low stab **hits or is blocked** | Follow-up (target combo): a heavy slash that knocks down. **J** alone there gives another normal attack (e.g. a second low with S + J) |
 | **R** / **Shift + R** | Restart the round / the whole match (testing) |
 | **1 / 2 / 3** | Against the Dummy: switch it to Idle / Attack / Block |
 | **Escape** | In a fight: back to Character Select |
 
 The bindings live in `Assets/Input Systems/PlayerInput.inputactions`. The code looks up the actions by name
-(**Walk**, **Attack**), so you can change the keys there freely.
+(**Walk**, **Light Attack**), so you can change the keys there freely, but not the action names. **Heavy Attack** (K) exists but does nothing yet.
 
 ## Game flow
 
@@ -82,12 +86,12 @@ Menu ──Play → Versus / Training──► CharacterSelect ──Start──
 Exit → quits the game (stops Play mode in the Editor)
 ```
 
-The **mode** is chosen on the Menu: **Play** opens a page with **Versus** and **Training** (Back or Escape returns). On **Character Select**, player 1 picks a fighter, then the opponent's fighter, then Start.
+The **mode** is chosen on the Menu: **Play** opens a page with **Versus** and **Training** (Back or Escape returns). On **Character Select**, player 1 picks a fighter, then the opponent's fighter, then Start. In Versus, a button under each side chooses its controller: Player, Scripted CPU, PPO agent or DQN agent (only one side can be the Player).
 The mode and picks are carried to the fight scene in `MatchSettings`.
 
 | | **Versus** | **Training** |
 |---|---|---|
-| Opponent | Scripted CPU | Dummy (Idle / Attack / Block, keys 1 / 2 / 3) |
+| Opponent | Scripted CPU (default), PPO agent or DQN agent | Dummy (Idle / Attack / Block, keys 1 / 2 / 3) |
 | Timer and rounds | 100 s rounds, first to 2 | None: the fight never ends (no intro, timer and round markers hidden) |
 | Health | Lost for the whole round | Refills once a fighter has been free for 1 s (`refillDelayTicks` 60), or right away after a "KO" |
 | Match end | Winner shown, then Retry / Quit | — (leave with **Escape**) |
@@ -133,14 +137,15 @@ The fighter can't walk, block or turn around until the attack ends.
   (as a fraction of max) wins it. A double KO or equal health is a draw, and a draw gives **both** fighters the round.
   The first to **2 rounds** wins the match. After the winner is shown, a **Retry / Quit** menu appears: Retry starts a new match with the same fighters, Quit goes to the main menu. Fighters can't act during "ROUND n / FIGHT!" or after the round ends.
 - **Target combo:** when an attack marked *Can Follow Up* (Stab, low stab) **connects** (hit or blocked, not a whiff), the
-  character's **follow-up** can be started for the next 8 ticks by pressing attack again. It cancels the rest of the first attack
+  character's **follow-up** can be started for the next 8 ticks with **forward + attack** (attack alone gives another normal
+  attack, which waits for the first one to end; down-forward + attack is the crouching attack). It cancels the rest of the first attack
   and slides the attacker forward (0.1 units over its startup and active ticks), so it still reaches after the first hit's pushback.
   On hit it combos (window + follow-up startup ≤ the first hit's hitstun). On block there can be a gap the defender can
   use to attack or back off, and a blocked follow-up is very punishable.
 - **Knockdown:** a clean hit from an attack marked *Knockdown* (the follow-up) makes the receiver fall (20 ticks), lie down (20)
   and get up (18). During all of it the fighter can't act and **can't be hit**. Falling and getting up take the receiver's own time (CharacterData, to match its animations);
   how long it lies down can be set per attack (`Knockdown Down Ticks`, 0 = the character's default), so harder knockdowns last longer.
-- **Input buffer:** an Attack press is remembered for 6 ticks, so pressing slightly early (for example during blockstun) still works. One press gives one attack.
+- **Input buffer:** an Attack press is remembered for 6 ticks, so pressing slightly early (for example during blockstun or recovery) still works. One press gives one attack. Whether forward was held is read at the press and kept with it, so a forward + attack press stays a follow-up request and a plain press stays a normal attack.
 
 ### Frame advantage log
 With **Log Frame Advantage** on (RoundManager), every hit or block prints who can act first, for example:
@@ -173,7 +178,7 @@ A log only replays correctly with the **same gameplay numbers**: if a character'
 
 ## Opponents
 
-Player 2 is the **Dummy** in Training mode and the **CPU** in Versus mode. Choose the mode on the Menu, or with **Default Mode** on `MatchSetup` when playing FightingScene directly.
+Player 2 is the **Dummy** in Training mode. In Versus mode each side is the Player, the **CPU** or a trained **agent** (see [Playing against a trained agent](#playing-against-a-trained-agent)). Choose the mode on the Menu, or with **Default Mode** on `MatchSetup` when playing FightingScene directly.
 
 ### Dummy (`TrainingDummy`)
 A practice opponent with a fixed behaviour. Switch its state during the fight with the number keys.
@@ -206,8 +211,8 @@ Assets/
   Prefabs/         Myrmillo (fighter), CharacterButton
   Animations/      Animator controllers and clips
   Sprites/         Characters (Aseprite files), stage and UI art
-  Input Systems/   PlayerInput.inputactions (Walk, Attack)
-  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game: ppo_v2_hard, dqn_v2_hard) + the v1 agents
+  Input Systems/   PlayerInput.inputactions (Walk, Light Attack, Heavy Attack)
+  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game: ppo_v2_tuned, dqn_v2_tuned) + the v1 agents
   Editor/          NeuralOpponentChecks (Tools > Fighting Game menu)
 rl/                RL training and evaluation in Python (see rl/README.md)
 MatchLogs/         recorded matches (MatchRecorder)
@@ -295,6 +300,7 @@ python rl/train.py --algo ppo --total-steps 2000000 --run-name my_ppo --async-en
 python rl/train.py --algo dqn --total-steps 2000000 --run-name my_dqn --device cpu
 python rl/tensorboard_launch.py --logdir rl/runs
 python rl/export_onnx.py --checkpoint rl/runs/my_ppo/checkpoints/final.pt --name fighter_ppo
+python rl/hpsearch.py --algo ppo --trials 10 --name my_ppo_search
 ```
 
 In short:
@@ -306,10 +312,14 @@ In short:
   the hard CPUs (a punishing CPU and a faster random CPU), to **self-play** against earlier copies of itself (70% of
   rounds: half the newest copy, half a random older one; the rest are the scripted opponents). Agents never fight
   other agents: PPO and DQN never train or evaluate against each other.
+- **Settings:** CleanRL's algorithms with settings tuned for this game by a random hyperparameter search
+  (`rl/hpsearch.py`: each trial is the first 750k steps of a full run, scored by its mean return against the 8
+  scripted opponents).
 - **Output:** a log, CSVs, TensorBoard, checkpoints and an evaluation report per run, in `rl/runs/<run-name>/`.
-- **Current agents** (2M steps each): PPO wins 100% of matches against every scripted opponent; DQN 99% (95% against
-  the punishing CPU). DQN stops walking in during self-play, so against a player who stands still it wins on time
-  rather than by K.O. Details and the reasons: [rl/README.md](rl/README.md#current-agents).
+- **Current agents** (`ppo_v2_tuned`, `dqn_v2_tuned`: 2M steps each with the best settings of a hyperparameter
+  search, `rl/hpsearch.py`): both win every round against all 8 scripted opponents. PPO K.O.s every opponent; DQN
+  every one except the block dummy, which it beats on time. Before tuning, DQN stopped walking in during self-play
+  and won on time against a player who stands still. Details: [rl/README.md](rl/README.md#current-agents).
 
 ### Playing against a trained agent
 
@@ -322,11 +332,11 @@ checks that Unity's outputs equal PyTorch's.
 
 ## Roadmap
 
-1. **Moves:** the knockdown animation
-2. **Agents:** several seeds per algorithm; fix DQN not walking in against passive opponents; compare a 1-move and a
-   3-move agent, and PPO and DQN, over fixed seeds
+1. **Final runs:** PPO and DQN with the tuned settings, seeds 2, 3, 4 (seed 1 was used by the search)
+2. **Agents:** compare PPO and DQN over those seeds: against the fixed scripted opponents (`rl/evaluate.py`), learning
+   speed, play style. A PPO vs DQN head-to-head needs a new script first (see Status)
 3. **Play tests:** human players against the agents in the game
-4. **Replay player** for the match logs
+4. **Game:** pause menu, controls screen, local 2 players, replay player for the match logs, Windows build test
 
 ## Known limitations
 

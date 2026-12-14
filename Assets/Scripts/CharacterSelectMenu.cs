@@ -104,6 +104,7 @@ public class CharacterSelectMenu : MonoBehaviour
 
     private void NextController(int side)
     {
+        SoundManager.Play(SoundManager.Sfx.Button);
         if (side == 0) MatchSettings.p1Controller = MatchSettings.Next(MatchSettings.p1Controller, MatchSettings.p2Controller);
         else MatchSettings.p2Controller = MatchSettings.Next(MatchSettings.p2Controller, MatchSettings.p1Controller);
         Refresh();
@@ -111,6 +112,7 @@ public class CharacterSelectMenu : MonoBehaviour
 
     private void Pick(CharacterData c)
     {
+        SoundManager.Play(SoundManager.Sfx.CharacterPick);
         if (p1 == null) p1 = c;
         else if (p2 == null) p2 = c;
         Refresh();
@@ -118,6 +120,7 @@ public class CharacterSelectMenu : MonoBehaviour
 
     private void Back()
     {
+        SoundManager.Play(SoundManager.Sfx.Button);
         // Undo the last pick; with nothing picked, leave for the title screen
         if (p2 != null) p2 = null;
         else if (p1 != null) p1 = null;
@@ -132,6 +135,7 @@ public class CharacterSelectMenu : MonoBehaviour
     private void StartMatch()
     {
         if (p1 == null || p2 == null) return;
+        SoundManager.Play(SoundManager.Sfx.SelectFinish);   // keeps playing into the fight scene
         MatchSettings.p1 = p1;
         MatchSettings.p2 = p2;
         SceneManager.LoadScene(fightScene);

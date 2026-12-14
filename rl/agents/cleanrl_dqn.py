@@ -12,9 +12,14 @@
 #   2. A small ReplayBuffer here replaces cleanrl_utils.buffers (the same fields and sampling, no SB3 dependency).
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
 #      Arguments come from train.py instead of tyro; wandb, video capture and the HF upload are left out.
-#   4. Default hyperparameters for this game instead of CartPole's (buffer, schedule, target update, train frequency).
-#   5. Self-play (agents/selfplay.py): from curriculum stage 3 the env's opponent is often a frozen snapshot of this
-#      agent (greedy, epsilon 0.05); run.self_play adds snapshots. The replay buffer only holds the learner's side.
+#      run.should_stop() ends the loop early for --stop-at-step (hpsearch.py trials).
+#   4. Default hyperparameters for this game instead of CartPole's: the best trial of the hyperparameter search
+#      (hpsearch.py, 8 Dec 2026, run dqn_v2_tuned). The previous defaults (used by dqn_v2_hard): lr 2.5e-4,
+#      buffer 200k, batch 128, target update every 1000 steps, exploration_fraction 0.25, end_e 0.05, train every 4.
+#      The hidden layer widths are a setting (hidden_sizes, default CartPole's 120,84).
+#   5. Self-play (agents/selfplay.py): from the last curriculum stage (4, or 3 with --no-hard-stage) the env's
+#      opponent is often a frozen snapshot of this agent (greedy, epsilon 0.05); run.self_play adds snapshots.
+#      The replay buffer only holds the learner's side.
 from __future__ import annotations
 
 import random
@@ -41,43 +46,44 @@ class Args:
     # Algorithm specific arguments
     total_timesteps: int = 2_000_000
     """total timesteps of the experiments"""
-    learning_rate: float = 2.5e-4
+    learning_rate: float = 5.11e-5
     """the learning rate of the optimizer"""
     num_envs: int = 1
     """the number of parallel game environments"""
-    buffer_size: int = 200_000
+    buffer_size: int = 100_000
     """the replay memory buffer size"""
     gamma: float = 0.99
     """the discount factor gamma"""
     tau: float = 1.0
     """the target network update rate"""
-    target_network_frequency: int = 1000
+    target_network_frequency: int = 500
     """the timesteps it takes to update the target network"""
-    batch_size: int = 128
+    batch_size: int = 256
     """the batch size of sample from the reply memory"""
     start_e: float = 1
     """the starting epsilon for exploration"""
-    end_e: float = 0.05
+    end_e: float = 0.1
     """the ending epsilon for exploration"""
-    exploration_fraction: float = 0.25
+    exploration_fraction: float = 0.434
     """the fraction of `total-timesteps` it takes from start-e to go end-e"""
     learning_starts: int = 10000
     """timestep to start learning"""
-    train_frequency: int = 4
+    train_frequency: int = 8
     """the frequency of training"""
+    hidden_sizes: str = "120,84"
+    """MODIFIED: widths of the Q-network's hidden layers, comma-separated (CleanRL's network is 120,84)"""
 
 
 # ALGO LOGIC: initialize agent here:
 class QNetwork(nn.Module):
-    def __init__(self, obs_dim: int = OBS_SIZE, n_actions: int = N_FLAT):
+    def __init__(self, obs_dim: int = OBS_SIZE, n_actions: int = N_FLAT, hidden_sizes: str = "120,84"):
         super().__init__()
-        self.network = nn.Sequential(
-            nn.Linear(obs_dim, 120),
-            nn.ReLU(),
-            nn.Linear(120, 84),
-            nn.ReLU(),
-            nn.Linear(84, n_actions),
-        )
+        # MODIFIED: hidden layer widths from Args.hidden_sizes (CleanRL: 120, 84)
+        sizes = [obs_dim] + [int(h) for h in str(hidden_sizes).split(",") if h.strip()] #47->120->84->18
+        layers = []
+        for a, b in zip(sizes[:-1], sizes[1:]):#(47,120),(120,84),(84,18)
+            layers += [nn.Linear(a, b), nn.ReLU()]
+        self.network = nn.Sequential(*layers, nn.Linear(sizes[-1], n_actions))
 
     def forward(self, x):
         return self.network(x)
@@ -148,7 +154,7 @@ class DQNPolicy:
     def __init__(self, args: Args, device: torch.device):
         self.args = args
         self.device = device
-        self.q_network = QNetwork().to(device)
+        self.q_network = QNetwork(hidden_sizes=args.hidden_sizes).to(device)   # MODIFIED: layer widths
 
     @torch.no_grad()
     def act(self, obs: np.ndarray, branch_masks: np.ndarray, deterministic: bool = True) -> np.ndarray:
@@ -191,7 +197,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
     policy = DQNPolicy(args, device)
     q_network = policy.q_network
     optimizer = optim.Adam(q_network.parameters(), lr=args.learning_rate)
-    target_network = QNetwork().to(device)
+    target_network = QNetwork(hidden_sizes=args.hidden_sizes).to(device)   # MODIFIED: layer widths
     target_network.load_state_dict(q_network.state_dict())
 
     rb = ReplayBuffer(args.buffer_size, OBS_SIZE, device, args.num_envs)
@@ -210,12 +216,12 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
     obs, _ = envs.reset(seed=seed)
     for global_step in range(args.total_timesteps):
         # ALGO LOGIC: put action logic here
-        epsilon = linear_schedule(args.start_e, args.end_e, args.exploration_fraction * args.total_timesteps, global_step)
+        epsilon = linear_schedule(args.start_e, args.end_e, args.exploration_fraction * args.total_timesteps, global_step) #max((1-0.9)*t/(0.434*2000000),0.1)
         if random.random() < epsilon:
             actions = np.array([envs.single_action_space.sample() for _ in range(envs.num_envs)])
         else:
-            q_values = q_network(torch.Tensor(obs).to(device))
-            actions = torch.argmax(q_values, dim=1).cpu().numpy()
+            q_values = q_network(torch.Tensor(obs).to(device))#input the current state to the network
+            actions = torch.argmax(q_values, dim=1).cpu().numpy() 
 
         # TRY NOT TO MODIFY: execute the game and log data.
         next_obs, rewards, terminations, truncations, infos = envs.step(actions)
@@ -244,10 +250,10 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
             if global_step % args.train_frequency == 0:
                 data = rb.sample(args.batch_size)
                 with torch.no_grad():
-                    target_max, _ = target_network(data.next_observations).max(dim=1)
+                    target_max, _ = target_network(data.next_observations).max(dim=1)#input 256 replay sample: 256*47
                     td_target = data.rewards.flatten() + args.gamma * target_max * (1 - data.dones.flatten())
                 old_val = q_network(data.observations).gather(1, data.actions).squeeze()
-                loss = F.mse_loss(td_target, old_val)
+                loss = F.mse_loss(td_target, old_val)#(target value - old value)^2/batchsize
 
                 if global_step % 100 == 0:
                     writer.add_scalar("losses/td_loss", loss, global_step)
@@ -266,6 +272,7 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
                     target_network_param.data.copy_(
                         args.tau * q_network_param.data + (1.0 - args.tau) * target_network_param.data
                     )
+                    #w- <- tau.w+(1-tau)*w- 
 
         # MODIFIED: project logging, evaluation and checkpoints
         step = global_step + 1
@@ -277,7 +284,9 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> DQNPoli
         run.maybe_evaluate(policy, step)
         run.maybe_checkpoint(policy, step)
         run.self_play.update(policy, envs, step, cur.stage, run)   # MODIFIED: self-play snapshots
+        if run.should_stop(step):   # MODIFIED: --stop-at-step (hyperparameter-search trials)
+            break
 
     envs.close()
-    run.final_step = args.total_timesteps
+    run.final_step = step
     return policy

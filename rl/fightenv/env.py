@@ -524,24 +524,23 @@ class FightingEnv(gym.Env):
 
         rt = m.round_ticks
         o += [m.timer_ticks_left / rt if rt > 0 else 0.0,
-              me.health.current / me.health.max, opp.health.current / opp.health.max]
+              me.health.current / me.health.max, opp.health.current / opp.health.max]#timer, my health, opp health
+        o.append(min(1.0, abs(dx) / width)) #fighter's distance
+        o.append(min(1.0, max(0.0, _wall_behind(me.x, toward, min_x, max_x) / width)))#distance behind me
+        o.append(min(1.0, max(0.0, _wall_behind(opp.x, -toward, min_x, max_x) / width)))#distance behind opponent
+        o.append(float(me.attack_would_reach(0)))#my light reaches?
+        o.append(float(me.attack_would_reach(0, True)))#my low light reaches?
 
-        o.append(min(1.0, abs(dx) / width))
-        o.append(min(1.0, max(0.0, _wall_behind(me.x, toward, min_x, max_x) / width)))
-        o.append(min(1.0, max(0.0, _wall_behind(opp.x, -toward, min_x, max_x) / width)))
-        o.append(float(me.attack_would_reach(0)))
-        o.append(float(me.attack_would_reach(0, True)))
-
-        _add_fighter(o, me, toward)
-        _add_fighter(o, opp, -toward)
+        _add_fighter(o, me, toward)#my fighter stats
+        _add_fighter(o, opp, -toward)#my opp stats
 
         window = max(1, me.data.follow_up_window_ticks)
-        o.append(float(me.follow_up_available and self.move_set == "three"))
-        o.append(float(me.follow_up_after_block_open))
-        o.append(me.follow_up_ticks / window)
-        o.append(float(opp.follow_up_available))
+        o.append(float(me.follow_up_available and self.move_set == "three"))#Is my follow-up available on-hit?
+        o.append(float(me.follow_up_after_block_open))#Is my follow-up available on-block?
+        o.append(me.follow_up_ticks / window)#ticks left for follow-up
+        o.append(float(opp.follow_up_available))#is my opponent able to follow-up?
 
-        o += profile.values(self.observe_profile)
+        o += profile.values(self.observe_profile)#my opponent's decision statistic
         return np.asarray(o, dtype=np.float32)
 
     def render(self):

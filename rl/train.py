@@ -65,6 +65,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--device", default="auto", help="auto / cpu / cuda")
     p.add_argument("--async-envs", action="store_true", help="run the envs in subprocesses (faster with many envs)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override an algorithm setting")
+    p.add_argument("--stop-at-step", type=int, default=0,
+                   help="end training after this many steps while the schedules (learning-rate annealing, epsilon) "
+                        "still follow --total-steps: the first part of a full run (hpsearch.py trials). 0 = off")
     # environment / MDP
     p.add_argument("--opponent", default="curriculum", choices=OPPONENTS)
     p.add_argument("--round-seconds", type=float, default=100.0, help="round length when not using the curriculum")
@@ -81,9 +84,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="block dummy: chance to attack back after blocking a follow-up")
     p.add_argument("--random-start", type=float, default=0.5,
                    help="chance a training round starts from random positions (evaluation always uses the spawns)")
-    # curriculum (config/fighter.yaml)
+    # curriculum (stages 0-2; the hard stage and self-play follow)
     p.add_argument("--curriculum-thresholds", default="1.5,0.8,1.0",
-                   help="smoothed reward to leave stage 0, 1, 2 (the third one starts self-play)")
+                   help="smoothed reward to leave stage 0, 1, 2 "
+                        "(the third one starts the hard stage, or self-play with --no-hard-stage)")
     p.add_argument("--curriculum-min-lesson", default="200,500,500", help="episodes per lesson before it can end")
     p.add_argument("--curriculum-round-seconds", default="30,45,100,100",
                    help="round length in stage 0, 1, 2 and self-play")
@@ -110,6 +114,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--eval-opponents", default="dummy_block,dummy_attack,cpu,cpu_random,cpu_random_fast,cpu_punisher")
     p.add_argument("--final-eval-matches", type=int, default=50)
     p.add_argument("--final-eval-opponents", default=",".join(EVAL_OPPONENTS))
+    p.add_argument("--final-eval-baselines", default="random,cpu", help="baselines in the final evaluation ('' = none)")
+    p.add_argument("--no-final-eval-best", action="store_true", help="final evaluation: leave out best.pt")
     p.add_argument("--checkpoint-interval", type=int, default=500_000)
     return p.parse_args(argv)
 
@@ -190,6 +196,7 @@ class TrainingRun:
         self.eval_history = []
         self.final_step = 0
         self.last_eval_step = None
+        self.stop_at = args.stop_at_step
         self._last_print = 0.0
         self.progress_csv = CsvLog(self.run_dir / "progress.csv", PROGRESS_COLUMNS)
         self.eval_csv = CsvLog(self.run_dir / "eval" / "eval_history.csv")
@@ -214,6 +221,10 @@ class TrainingRun:
         self.writer.add_text("config", "```json\n" + json.dumps(cfg, indent=2, default=str) + "\n```", 0)
 
     # ---------------------------------------------------------------- hooks
+    def should_stop(self, step: int) -> bool:
+        """--stop-at-step reached (the trainers end their loop)."""
+        return self.stop_at > 0 and step >= self.stop_at
+
     def log_progress(self, step: int, timer, summary: Dict[str, float], cur: Curriculum, extra: Dict[str, float]):
         sps = timer.sps(step)
         w = self.writer
@@ -330,6 +341,9 @@ def main(argv=None) -> int:
     log.info(f"curriculum: {'with' if not args.no_hard_stage else 'without'} the hard stage; self-play "
              f"{'off' if args.no_self_play else f'from stage {sp.start_stage}, snapshot every {args.snapshot_interval:,} steps'}"
              "; evaluation vs scripted opponents only")
+    if args.stop_at_step > 0:
+        log.info(f"stopping at step {args.stop_at_step:,} (the first part of the {cfg.total_timesteps:,}-step run: "
+                 "hyperparameter-search trial)")
 
     t0 = time.time()
     agent = TRAINERS[args.algo](cfg, env_kwargs, run, seed=args.seed)
@@ -348,23 +362,27 @@ def main(argv=None) -> int:
         named = {f"{args.algo} (final)": evaluate_policy(agent, opps, args.final_eval_matches, seed=2024,
                                                           env_kwargs=ek)}
         best_path = run.run_dir / "checkpoints" / "best.pt"
-        if best_path.exists():
+        if best_path.exists() and not args.no_final_eval_best:
             from agents import load_agent
             best, st = load_agent(best_path, args.device)
             named[f"{args.algo} (best @ {st['step']:,})"] = evaluate_policy(best, opps, args.final_eval_matches,
                                                                             seed=2024, env_kwargs=ek)
-        for bname in ("random", "cpu"):
+        for bname in [b for b in args.final_eval_baselines.split(",") if b]:
             named[f"baseline: {bname}"] = evaluate_policy(BASELINES[bname](), opps, args.final_eval_matches,
                                                           seed=2024, env_kwargs=ek)
         report = write_report(named, run.run_dir / "final_eval", title=f"Final evaluation: {run.run_dir.name}")
         log_to_tensorboard(run.writer, named[f"{args.algo} (final)"], final_step, prefix="final_eval")
         run.writer.add_text("final_eval/report", report.read_text(encoding="utf-8"), final_step)
-        fin = named[f"{args.algo} (final)"]["overall"]
+        fin_res = named[f"{args.algo} (final)"]
+        fin = fin_res["overall"]
+        hp = {"algo": args.algo, "steps": final_step, "opponent": args.opponent, "move_set": args.move_set,
+              "profile": not args.no_profile, "seed": args.seed}
+        hp.update({k: (v if isinstance(v, (int, float, str, bool)) else str(v))
+                   for k, v in dataclasses.asdict(cfg).items()})
         run.writer.add_hparams(
-            {"algo": args.algo, "total_steps": final_step, "num_envs": cfg.num_envs,
-             "learning_rate": cfg.learning_rate, "opponent": args.opponent, "move_set": args.move_set,
-             "profile": not args.no_profile, "seed": args.seed},
+            hp,
             {"hparam/final_score": fin["score"], "hparam/final_mean_match_win": fin["mean_match_win_rate"],
+             "hparam/final_mean_return": float(np.mean([o["mean_return"] for o in fin_res["opponents"].values()])),
              "hparam/best_eval_score": max(run.best_score, 0.0)},
             run_name="hparams")
         log.info(f"report: {report}")

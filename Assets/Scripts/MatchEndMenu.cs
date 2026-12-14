@@ -47,12 +47,14 @@ public class MatchEndMenu : MonoBehaviour
 
     private void Retry()
     {
+        SoundManager.Play(SoundManager.Sfx.Button);
         if (roundManager != null) roundManager.StartMatch();   // same fighters, score back to 0 - 0
         SetShown(false);
     }
 
     private void Quit()
     {
+        SoundManager.Play(SoundManager.Sfx.Button);
         if (Application.CanStreamedLevelBeLoaded(quitScene)) SceneManager.LoadScene(quitScene);
         else Debug.LogError("MatchEndMenu: scene \"" + quitScene + "\" is not in the Build Profiles scene list");
     }

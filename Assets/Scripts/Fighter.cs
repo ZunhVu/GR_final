@@ -50,7 +50,7 @@ public class Fighter : BaseFighter
     public int AttackSerial { get; private set; }   // goes up by one every time an attack starts (the animator watches it)
 
     // Follow-up (target combo): for a few ticks after an attack with Can Follow Up hits, the follow-up can be started,
-    // cancelling whatever is left of that attack. Players press attack again; the RL agent / CPU send cmd.followUp.
+    // cancelling whatever is left of that attack. Players press forward + attack; the RL agent / CPU send cmd.followUp.
     public bool HasFollowUp => data != null && data.followUp != null && data.followUp.isValid;
     public bool FollowUpAvailable => followUpTicksLeft > 0 && HasFollowUp && CanAct;
     public int FollowUpTicksLeft => FollowUpAvailable ? followUpTicksLeft : 0;

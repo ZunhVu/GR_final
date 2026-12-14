@@ -8,6 +8,7 @@ Fighter               BaseFighter → Fighter, FighterAnimator, Health, SpriteRe
 Control               FighterCommand / IFighterController, PlayerController, TrainingDummy, ScriptedCPU
 Match                 MatchSetup, RoundManager, MatchSettings, FrameRateLock
 UI / menus            HealthBar, RoundHUD, MatchEndMenu, MainMenu, CharacterSelectMenu
+Audio                 SoundManager
 RL agent              NeuralOpponent, FighterObservations, OpponentProfile, GameLog
 ```
 
@@ -150,12 +151,15 @@ Controllers only ask. `Fighter` decides what is allowed.
 `followUp` starts the follow-up when it is available and is ignored otherwise (so a controller can send it freely; the RL agent masks it instead).
 
 ### `PlayerController.cs`
-Keyboard / gamepad input through the Input Actions asset (`Walk`, `Attack`). `MatchSetup` adds it and calls `Init(actions)`.
+Keyboard / gamepad input through the Input Actions asset (`Walk`, `Light Attack`; `Heavy Attack` on K is not used yet). `MatchSetup` adds it and calls `Init(actions)`.
 
 - **Walk** is polled every tick (`ReadValue<Vector2>().x`).
-- **Attack** is an event (`performed`) that sets a flag. The flag starts a **buffer** of `bufferTicks` (6).
+- **Light Attack** is an event (`performed`) that sets a flag. The flag starts a **buffer** of `bufferTicks` (6).
   The buffer is cleared when the fighter's `AttackSerial` changes (one press = one attack).
-- A buffered press sends both `attack = 0` and `followUp`, so **pressing attack again after a hit** gives the follow-up.
+- A buffered press sends `attack = 0`, plus `followUp` if **forward** (toward the way the fighter faces, not crouching) was
+  held at the press. So after a Stab / Low Stab connects, **forward + attack** gives the follow-up and attack alone another
+  normal attack on the first free tick, the same choice the RL agents and the scripted CPU have. Outside the follow-up
+  window `followUp` is ignored, so forward + attack is just the normal attack.
 
 ### `TrainingDummy.cs`
 Practice opponent, set up with `Init(opponent, startState)`. Number keys **1 / 2 / 3** switch the state during the fight,
@@ -284,7 +288,8 @@ held until it comes out. Observations come from `FighterObservations`, including
   (`samplePolicy`, as in training and evaluation) or the most likely one.
 - **DQN:** the joint action with the highest of the 18 Q values; an unavailable follow-up is played as "no attack".
 
-Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the v2-hard agents, `rl/runs/ppo_v2_hard` and `dqn_v2_hard`, final checkpoints), written by
+Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the tuned agents, `rl/runs/ppo_v2_tuned` and `dqn_v2_tuned`, final checkpoints, since 8 Dec; the PPO network has two
+hidden layers of 512, the DQN one 120 and 84), written by
 `rl/export_onnx.py` (input `obs` [1, 47]; output `logits` [1, 8] or `q_values` [1, 18]). The earlier v1 agents are kept as
 `fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx` (assign them to `MatchSetup`'s `ppoModel` / `dqnModel` to use them). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
 
@@ -294,7 +299,7 @@ opponent attacking, opponent vulnerable, my follow-up ready), plus how often eac
 confident it was (the average probability of its top choice). Every decision (round, tick, situation, probabilities,
 chosen action, raw logits or Q values) is saved to `AgentLogs/<time>_<side>_<algo>_<model>.csv` in the project folder.
 - **PPO:** the softmax of each branch's logits, the distribution it samples from.
-- **DQN:** it doesn't sample (it plays the highest Q value), and its 18 Q values are within ~0.01 of each other, so
+- **DQN:** it doesn't sample (it plays the highest Q value), and its 18 Q values are often within ~0.01 of each other, so
   the report shows `softmax(Q / dqnSoftmaxTemperature)` (0.01) summed per branch, and the mean gap between its best
   and second-best Q.
 - Inspector: `printDecisionReport`, `saveDecisionLog`, `dqnSoftmaxTemperature`, `decisionLogFolder`.
@@ -316,7 +321,29 @@ in range), `LowShare`, `FollowUpAfterBlock`, `AttackAfterBlockstun` (within 10 t
 Reset each round (`resetProfileEachRound`) or each match.
 
 ### `GameLog.cs` (static)
-`GameLog.Info(message)` replaces `Debug.Log` for the per-hit messages. `GameLog.Enabled = false` silences them (training).
+`GameLog.Info(message)` replaces `Debug.Log` for the per-hit messages. `GameLog.Enabled = false` silences them; nothing
+turns them off automatically (training runs in Python, `rl/`).
+
+---
+
+## Audio
+
+### `SoundManager.cs`
+All music and sound effects. It creates itself when the game starts (nothing to add to a scene) and stays across scenes.
+The files are in `Assets/Resources/Sounds`; the file for each sound and the volumes are at the top of the script.
+
+| When | Sound |
+|---|---|
+| Menu / CharacterSelect / FightingScene | `menu_soundtrack` / `character_select_soundtrack` / `battle_soundtrack` (loop) |
+| Menu buttons | `new_button`; picking a character `new_character_pick` |
+| Start on the character select (both picked) | `new_select_finish` (keeps playing into the fight) |
+| A round's countdown starts (not Training) | `new_starting_horn` |
+| The follow-up is pressed (starts) | `new_shield_bash` (other attacks have no sound when pressed) |
+| An attack is blocked / hits | `final_block` / `new_hit`: each restarts from the beginning, cutting off the previous one |
+| A hit knocks a fighter down | `new_knockdown` |
+| The match ends | `new_tuba` + `win_crowd` (low, in the background; stops on Retry or leaving the arena) |
+
+It only reads the `RoundManager` events and the fighters, so the fight and the RL agents are not affected.
 
 ---
 

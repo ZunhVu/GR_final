@@ -13,9 +13,14 @@
 #      RecordEpisodeStatistics (fightenv/vector.py). The game's own episode statistics come from the env's info.
 #   3. Project hooks through `run` (train.py): curriculum, extra TensorBoard scalars, evaluation, checkpoints.
 #      Arguments come from train.py instead of tyro; wandb, video capture and the HF upload are left out.
-#   4. Default hyperparameters follow config/fighter.yaml (the ML-Agents setup), not CartPole's; hidden size 256.
-#   5. Self-play (agents/selfplay.py): from curriculum stage 3 the envs' opponent is often a frozen snapshot of this
-#      agent; run.self_play adds snapshots between iterations. The PPO update itself only sees the learner's side.
+#      run.should_stop() ends the loop early for --stop-at-step (hpsearch.py trials).
+#   4. Default hyperparameters for this game instead of CartPole's: the best trial of the hyperparameter search
+#      (hpsearch.py, 8 Dec 2026, run ppo_v2_tuned), hidden size 512 instead of 64. The previous defaults (used by
+#      ppo_v2_hard): lr 3e-4, num_steps 1280, update_epochs 3, ent_coef 5e-3, gamma 0.99, gae_lambda 0.95,
+#      clip_coef 0.2, hidden_size 256.
+#   5. Self-play (agents/selfplay.py): from the last curriculum stage (4, or 3 with --no-hard-stage) the envs'
+#      opponent is often a frozen snapshot of this agent; run.self_play adds snapshots between iterations.
+#      The PPO update itself only sees the learner's side.
 from __future__ import annotations
 
 import random
@@ -42,29 +47,29 @@ class Args:
     # Algorithm specific arguments
     total_timesteps: int = 2_000_000
     """total timesteps of the experiments"""
-    learning_rate: float = 3e-4
+    learning_rate: float = 6.73e-4
     """the learning rate of the optimizer"""
     num_envs: int = 8
     """the number of parallel game environments"""
-    num_steps: int = 1280
-    """the number of steps to run in each environment per policy rollout (8 x 1280 = ML-Agents buffer_size 10240)"""
+    num_steps: int = 640
+    """the number of steps to run in each environment per policy rollout (8 x 640 = 5,120 steps per update)"""
     anneal_lr: bool = True
     """Toggle learning rate annealing for policy and value networks"""
-    gamma: float = 0.99
+    gamma: float = 0.98
     """the discount factor gamma"""
-    gae_lambda: float = 0.95
+    gae_lambda: float = 0.9
     """the lambda for the general advantage estimation"""
     num_minibatches: int = 20
-    """the number of mini-batches (10240 / 20 = 512 = ML-Agents batch_size)"""
-    update_epochs: int = 3
+    """the number of mini-batches (5,120 / 20 = minibatches of 256)"""
+    update_epochs: int = 4
     """the K epochs to update the policy"""
     norm_adv: bool = True
     """Toggles advantages normalization"""
-    clip_coef: float = 0.2
+    clip_coef: float = 0.3
     """the surrogate clipping coefficient"""
     clip_vloss: bool = True
     """Toggles whether or not to use a clipped loss for the value function, as per the paper."""
-    ent_coef: float = 5e-3
+    ent_coef: float = 6.48e-3
     """coefficient of the entropy"""
     vf_coef: float = 0.5
     """coefficient of the value function"""
@@ -72,7 +77,7 @@ class Args:
     """the maximum norm for the gradient clipping"""
     target_kl: Optional[float] = None
     """the target KL divergence threshold"""
-    hidden_size: int = 256
+    hidden_size: int = 512
     """MODIFIED: width of the two hidden layers (64 in the original)"""
 
     # to be filled in runtime
@@ -374,6 +379,8 @@ def train(args: Args, env_kwargs: Dict[str, Any], run, seed: int = 1) -> PPOPoli
         run.maybe_evaluate(policy, global_step)
         run.maybe_checkpoint(policy, global_step)
         run.self_play.update(policy, envs, global_step, cur.stage, run)   # MODIFIED: self-play snapshots
+        if run.should_stop(global_step):   # MODIFIED: --stop-at-step (hyperparameter-search trials)
+            break
 
     envs.close()
     run.final_step = global_step

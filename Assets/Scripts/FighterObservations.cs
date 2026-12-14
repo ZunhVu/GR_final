@@ -16,7 +16,7 @@ public static class FighterObservations
     public const int PerFighter = 14;
     public const int Size = 3 + 5 + 2 * PerFighter + 4 + OpponentProfile.Count;   // 47
 
-    // Appends the observations to 'o'. followUpAllowed = false for an agent that may not use the follow-up (One Move)
+    // Appends the observations to 'o'. followUpAllowed = false hides the follow-up from the agent (always true in the game)
     public static void Collect(List<float> o, Fighter self, Fighter opponent, RoundManager roundManager,
                                OpponentProfile profile, bool followUpAllowed, bool observeProfile)
     {
