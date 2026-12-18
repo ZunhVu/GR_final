@@ -32,6 +32,7 @@ public class PlayerController : MonoBehaviour, IFighterController
     {
         Unhook();
         actions = inputActions;
+        KeyBindings.LoadSaved(actions);   // the player's own keys from the options page, if any
         moveAction = actions.FindAction("Walk", true);
         attackAction = actions.FindAction("Light Attack", true);   // must match the action name in PlayerInput.inputactions
         moveAction.Enable();
@@ -60,7 +61,11 @@ public class PlayerController : MonoBehaviour, IFighterController
         if (attackAction != null) attackAction.performed -= OnAttackPerformed;
     }
 
-    private void OnAttackPerformed(InputAction.CallbackContext ctx) => attackPressed = true;
+    // A press while the game is paused (pause menu) is ignored, so it can't come out as an attack on Continue
+    private void OnAttackPerformed(InputAction.CallbackContext ctx)
+    {
+        if (Time.timeScale > 0f) attackPressed = true;
+    }
 
     public FighterCommand GetCommand(BaseFighter self)
     {

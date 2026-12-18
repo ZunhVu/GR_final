@@ -27,6 +27,9 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
     [Tooltip("Must match training (on)")]
     [SerializeField] private bool observeOpponentProfile = true;
     [SerializeField] private bool resetProfileEachRound = true;
+    [Tooltip("On: a new sampling seed from the clock every match (PPO plays differently each time). " +
+             "Off: Seed + side, so a test can be repeated exactly. DQN takes its best action and uses no randomness")]
+    [SerializeField] private bool randomSeed = true;
     [SerializeField] private int seed = 1;
 
     [Header("Decision report (AgentDecisionReport)")]
@@ -63,6 +66,7 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
     public Algorithm Kind => algorithm;
     public string ModelName => model != null ? model.name : "none";
     public int Decisions { get; private set; }
+    public int Seed { get; private set; }   // the sampling seed this match uses (saved in the match log)
     public float[] LastOutput { get; private set; }   // logits (PPO) or Q values (DQN) of the last decision
 
     // MatchSetup calls this after spawning: the fighter this network controls, its opponent, their RoundManager
@@ -74,7 +78,8 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         roundManager = manager;
         model = asset;
         algorithm = algo;
-        rng = new System.Random(seed + seedOffset);   // two networks in one match don't sample alike
+        Seed = randomSeed ? RandomSeed.FromClock() : seed + seedOffset;   // two networks in one match don't sample alike
+        rng = new System.Random(Seed);
         worker = new Worker(ModelLoader.Load(model), BackendType.CPU);
         input = new float[FighterObservations.Size];
         inputTensor = new Tensor<float>(new TensorShape(1, FighterObservations.Size));

@@ -9,7 +9,9 @@ MDP (the game runs the trained networks with the same rules: Assets/Scripts/Neur
   observation  47 numbers in [-1, 1], seen from the agent's side (+ = toward the opponent):
                time + health (3), distances + reach (5), both fighters (2 x 14), follow-up (4), opponent profile (7)
   reward       + damage dealt / max health, - damage taken / max health, +1 round win, -1 round loss,
-               -0.5 for a draw by time-out (equal health), 0 for a double K.O. (optional knockdown bonus)
+               -0.5 for a draw by time-out (equal health), 0 for a double K.O. (optional knockdown bonus);
+               unblocked hits cost unblocked_hit_penalty (1.5) x that penalty; blocked chip damage costs it x1
+               (training and evaluation use the same reward; 1.0 = the reward before 17 Dec 2026)
 
 Opponents: "dummy_idle", "dummy_block" (guards, then attacks back after blocking: always after a blocked follow-up),
 "dummy_attack", "cpu" (baseline ScriptedCPU), "cpu_random" (new random CPU style every round), "cpu_random_fast"
@@ -17,10 +19,12 @@ Opponents: "dummy_idle", "dummy_block" (guards, then attacks back after blocking
 reaction, 2-5 ticks), "random", "self_play" (frozen snapshots of the agent itself, set by the trainer with
 set_self_play_pool), "policy" (one fixed network, `opponent_policy`, e.g. another trained agent in evaluation) or
 "curriculum":
-  stage 0 idle dummy, 1 block/attack dummy, 2 random CPU,
-  3 hard CPUs (HARD_LESSON: punisher, fast random CPU, random CPU; hard_stage=True, the default),
-  4 self-play (self_play_share of the rounds against the snapshot pool, the rest against the scripted lessons),
-sometimes an earlier stage. With hard_stage=False there is no hard stage: self-play is stage 3 (the v2 curriculum).
+  stage 0 idle dummy, 1 attack dummy, 2 block dummy, 3 random CPU,
+  4 hard CPUs (HARD_LESSON: punisher, fast random CPU, random CPU; hard_stage=True, the default),
+  5 self-play (self_play_share of the rounds against the snapshot pool, the rest against the scripted lessons),
+sometimes an earlier stage. With hard_stage=False there is no hard stage: self-play is stage 4.
+(Until 18 Dec 2026 stage 1 was the block and attack dummies together, 50/50: the agents trained before then have
+one stage less, e.g. self-play was stage 4, or 3 without the hard stage.)
 The trainer moves the curriculum with set_curriculum().
 
 Self-play opponents: the newest snapshot (self_play_latest_share of the rounds) or an older one, picked uniformly.
@@ -51,12 +55,15 @@ N_FLAT = BRANCHES[0] * BRANCHES[1] * BRANCHES[2]          # 18 joint actions (fo
 
 OPPONENTS = ("dummy_idle", "dummy_block", "dummy_attack", "cpu", "cpu_random", "cpu_random_fast", "cpu_punisher",
              "random", "self_play", "policy", "curriculum")
-CURRICULUM_ROUND_SECONDS = (30.0, 45.0, 100.0, 100.0, 100.0)   # round length per curriculum stage (+ self-play)
-SELF_PLAY_STAGE = 4                                       # with hard_stage (3 without)
-HARD_LESSON = {"cpu_punisher": 0.4, "cpu_random_fast": 0.4, "cpu_random": 0.2}   # stage 3 opponents
-# self-play stage: which scripted lesson the non-self-play rounds use (stages 0, 1, 2[, 3])
-SCRIPTED_STAGE_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
-SCRIPTED_STAGE_WEIGHTS_NO_HARD = (0.1, 0.4, 0.5)
+# curriculum stages (the hard stage only with hard_stage=True; self-play comes right after the last scripted stage)
+STAGE_IDLE, STAGE_ATTACK_DUMMY, STAGE_BLOCK_DUMMY, STAGE_CPU, STAGE_HARD = 0, 1, 2, 3, 4
+SELF_PLAY_STAGE = 5                                       # with hard_stage (4 without)
+CURRICULUM_ROUND_SECONDS = (30.0, 45.0, 45.0, 100.0, 100.0, 100.0)   # round length per curriculum stage (+ self-play)
+HARD_LESSON = {"cpu_punisher": 0.4, "cpu_random_fast": 0.4, "cpu_random": 0.2}   # hard-stage opponents
+# self-play stage: which scripted lesson the non-self-play rounds use (stages 0, 1, 2, 3[, 4]); the two dummies share
+# the 0.3 the block/attack-dummy stage had before the split
+SCRIPTED_STAGE_WEIGHTS = (0.1, 0.15, 0.15, 0.3, 0.3)
+SCRIPTED_STAGE_WEIGHTS_NO_HARD = (0.1, 0.2, 0.2, 0.5)
 
 
 def flat_to_branches(a: int):
@@ -150,7 +157,8 @@ class FightingEnv(gym.Env):
     def __init__(self, opponent: str = "curriculum", decision_period: int = 4, round_seconds: float = 100.0,
                  episode: str = "round", move_set: str = "three", observe_profile: bool = True,
                  reset_profile_each_round: bool = True, damage_dealt_reward: float = 1.0,
-                 damage_taken_penalty: float = 1.0, win_reward: float = 1.0, loss_penalty: float = 1.0,
+                 damage_taken_penalty: float = 1.0, unblocked_hit_penalty: float = 1.5,
+                 win_reward: float = 1.0, loss_penalty: float = 1.0,
                  knockdown_bonus: float = 0.0, timeout_draw_reward: float = -0.5, double_ko_reward: float = 0.0,
                  agent_side: str = "p1", curriculum_stage: int = 0,
                  earlier_stage_chance: float = 0.1, curriculum_round_seconds=CURRICULUM_ROUND_SECONDS,
@@ -168,7 +176,9 @@ class FightingEnv(gym.Env):
         self.move_set = move_set
         self.observe_profile = observe_profile
         self.reset_profile_each_round = reset_profile_each_round
-        self.rw = dict(dealt=damage_dealt_reward, taken=damage_taken_penalty, win=win_reward, loss=loss_penalty,
+        # unblocked: extra factor on the damage-taken penalty for hits the agent did not block
+        self.rw = dict(dealt=damage_dealt_reward, taken=damage_taken_penalty, unblocked=unblocked_hit_penalty,
+                       win=win_reward, loss=loss_penalty,
                        knockdown=knockdown_bonus, time_draw=timeout_draw_reward, double_ko=double_ko_reward)
         self.agent_side = agent_side
         self.curriculum_stage = int(curriculum_stage)
@@ -177,7 +187,7 @@ class FightingEnv(gym.Env):
         # Chance that a round starts from random positions instead of the spawn points (training only: it shows the
         # agent close-range and corner situations early, without changing the reward)
         self.random_start = float(random_start)
-        # Self-play: the snapshot pool (newest last), how often a stage-3 round is self-play, how often the newest
+        # Self-play: the snapshot pool (newest last), how often a self-play-stage round is self-play, how often the newest
         self.self_play_pool: List[Any] = []
         self.self_play_share = float(self_play_share)
         self.self_play_latest_share = float(self_play_latest_share)
@@ -249,14 +259,16 @@ class FightingEnv(gym.Env):
         return c
 
     def _scripted_for_stage(self, stage: int) -> str:
-        if stage == 0:
+        if stage == STAGE_IDLE:
             return "dummy_idle"
-        if stage == 1:
-            return "dummy_block" if self.np_random.random() < 0.5 else "dummy_attack"
-        if stage == 3 and self.hard_stage:
+        if stage == STAGE_ATTACK_DUMMY:
+            return "dummy_attack"
+        if stage == STAGE_BLOCK_DUMMY:
+            return "dummy_block"
+        if stage == STAGE_HARD and self.hard_stage:
             names = list(HARD_LESSON)
             return names[int(self.np_random.choice(len(names), p=list(HARD_LESSON.values())))]
-        return "cpu_random"
+        return "cpu_random"   # STAGE_CPU
 
     def _self_play_controller(self):
         """A snapshot from the pool: the newest with self_play_latest_share, otherwise an older one (uniform)."""
@@ -336,7 +348,10 @@ class FightingEnv(gym.Env):
                     s.knockdowns += 1
                     self._step_reward += self.rw["knockdown"]
         elif h.target is self.me:
-            self._step_reward -= self.rw["taken"] * damage / self.me.health.max
+            taken = self.rw["taken"] * damage / self.me.health.max
+            if hit_type != BLOCKED:      # unblocked hits cost extra (blocked chip damage keeps the plain penalty)
+                taken *= self.rw["unblocked"]
+            self._step_reward -= taken
             s.damage_taken += damage
             if hit_type == BLOCKED:
                 s.blocks += 1

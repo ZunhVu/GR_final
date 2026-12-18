@@ -25,7 +25,7 @@ public class MatchRecorder : MonoBehaviour
     [Tooltip("Add every attack that starts to the event list (not only hits and blocks)")]
     [SerializeField] private bool logAttackStarts = true;
     [Tooltip("Folder for the logs. In the Editor it is inside the project folder (next to Assets); in a build, in Application.persistentDataPath")]
-    [SerializeField] private string folderName = "MatchLogs";
+    [SerializeField] private string folderName = DefaultFolderName;
 
     public const int FormatVersion = 1;
     public const string InputFormat = "tick,player,moveX,attack,crouch,guard,followUp";
@@ -87,6 +87,7 @@ public class MatchRecorder : MonoBehaviour
         public string character;            // CharacterData asset name (what a replay loads)
         public string displayName;
         public string controller;           // PlayerController, ScriptedCPU, TrainingDummy, an RL agent...
+        public int seed = -1;               // the seed of the CPU's / agent's random choices (-1: none, e.g. a player)
         public string dataHash;             // changes if the character's gameplay numbers change: a replay needs the same numbers
         public float startX;
         public bool startFacingRight;
@@ -183,6 +184,7 @@ public class MatchRecorder : MonoBehaviour
     {
         FinishUnfinished("restart");   // Retry finds the last match already saved; Shift + R doesn't
         if (!record || roundManager == null || (roundManager.IsTrainingMode && !recordTraining)) { log = null; return; }
+        if (ReplaySession.IsActive) { log = null; return; }   // watching a replay doesn't make a new log
 
         int n = Mathf.Max(2, roundManager.FighterCount);
         log = new MatchLog
@@ -212,6 +214,8 @@ public class MatchRecorder : MonoBehaviour
                     ? $"NeuralOpponent ({net.Kind}, {net.ModelName})"   // which trained network played
                     : fighter.Controller != null ? fighter.Controller.GetType().Name : "none";
                 info.dataHash = d != null ? DataHash(d) : "";
+                if (fighter.Controller is ScriptedCPU cpu) info.seed = cpu.Seed;
+                else if (fighter.Controller is NeuralOpponent agent) info.seed = agent.Seed;
             }
             else if (f != null)
             {
@@ -399,10 +403,16 @@ public class MatchRecorder : MonoBehaviour
         }
     }
 
-    private string Folder() =>
+    private string Folder() => LogFolder(folderName);
+
+    public const string DefaultFolderName = "MatchLogs";
+
+    // Where the logs are: <project>/MatchLogs in the Editor, <persistentDataPath>/MatchLogs in a build.
+    // The replay page (ReplayMenu) reads the list from here.
+    public static string LogFolder(string folder = DefaultFolderName) =>
         Application.isEditor
-            ? Path.Combine(Path.GetDirectoryName(Application.dataPath), folderName)   // <project>/MatchLogs
-            : Path.Combine(Application.persistentDataPath, folderName);
+            ? Path.Combine(Path.GetDirectoryName(Application.dataPath), folder)
+            : Path.Combine(Application.persistentDataPath, folder);
 
     // ---------- helpers ----------
 
@@ -464,7 +474,7 @@ public class MatchRecorder : MonoBehaviour
         public int followUpWindowTicks, knockdownFallTicks, knockdownDownTicks, knockdownGetUpTicks;
     }
 
-    private static string DataHash(CharacterData d)
+    public static string DataHash(CharacterData d)
     {
         var g = new GameplayNumbers
         {

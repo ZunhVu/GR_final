@@ -31,13 +31,15 @@ playable in the game as opponents.
 | Two modes: **Versus** (Player, scripted CPU, PPO or DQN agent on either side) and **Training** (against the Dummy: no timer, health refills) | Done |
 | Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done |
 | Target combo (follow-up), knockdown (fall, lie down, get up) | Done |
-| Match logs (setup + every input + events + stats, enough to replay a match) | Done (the replay player itself isn't written yet) |
+| Match logs (setup + every input + events + stats, enough to replay a match) | Done |
+| Replays (Play → Replays: the saved matches newest first, Watch / Delete / Delete All; pause and continue during a replay) | Scripts done (17 Dec); the page still has to be built in the Menu scene |
 | Music and sound effects (`SoundManager`, files in `Assets/Resources/Sounds`) | Done (14 Dec) |
+| Pause menu (Escape: freeze, Continue / Character Select / Main Menu, music and effects volume) | Done (17 Dec) |
 | RL agents: PPO and DQN (CleanRL) on a gymnasium env, curriculum, self-play, evaluation, TensorBoard (`rl/`) | Done |
 | Hyperparameter search (random search, `rl/hpsearch.py`) | Done (8 Dec): the best settings are now the defaults |
-| Training runs | `ppo_v2_tuned` / `dqn_v2_tuned`, 2M steps each with the tuned settings, one seed each (seed 1, also the seed the search used; results in `rl/README.md` → Current agents). Final runs with seeds 2, 3, 4: not started |
+| Training runs | In the game: `ppo_v3_3m` / `dqn_v3_3m` (18 Dec), 3M steps each with the six-stage curriculum, the 1.5× penalty on unblocked hits and the tuned settings. Before them: `ppo_v3` / `dqn_v3` (the same, 2M steps) and `ppo_v2_tuned` / `dqn_v2_tuned` (2M steps, old reward and curriculum). One seed each (seed 1, also the seed the search used; results in `rl/README.md` → Current agents). No runs with other seeds are planned |
 | Evaluation against the 8 scripted opponents (`rl/evaluate.py`, also run at the end of every training run) | Done |
-| PPO vs DQN head-to-head | **No tool:** the Python code never lets two agents play each other. In Unity two AIs can fight (Versus, no Player), but only in real time |
+| PPO vs DQN head-to-head (`rl/head_to_head.py`, evaluation only: agents still never train against each other) | Done. Agents in the game (18 Dec): **DQN won 68% of 200 matches** (95% CI 61–74%). Tuned agents (17 Dec): DQN won 200 of 200 |
 | Trained agents in the game (PPO / DQN controller for either side, Inference Engine) | Done |
 | Unity ML-Agents path | Removed (2 Dec): training runs in Python instead. In git history up to commit `d0f61763` |
 
@@ -72,9 +74,10 @@ You can also press Play in **FightingScene** on its own. `MatchSetup` then uses 
 | **Forward + J** right after a Stab / low stab **hits or is blocked** | Follow-up (target combo): a heavy slash that knocks down. **J** alone there gives another normal attack (e.g. a second low with S + J) |
 | **R** / **Shift + R** | Restart the round / the whole match (testing) |
 | **1 / 2 / 3** | Against the Dummy: switch it to Idle / Attack / Block |
-| **Escape** | In a fight: back to Character Select |
+| **Escape** (gamepad: **Start**) | In a fight: the pause menu (Continue, Character Select, Main Menu, music and effects volume) |
 
-The bindings live in `Assets/Input Systems/PlayerInput.inputactions`. The code looks up the actions by name
+Players can change **Right, Left, Crouch and Light Attack** on the main menu's **Controls** page (Change Layout → click a key box → press the new key → Save); their keys are saved in PlayerPrefs and loaded before every fight. Block, crouching block and the follow-up follow from those (back, crouch + back, forward + attack).
+The default bindings live in `Assets/Input Systems/PlayerInput.inputactions`. The code looks up the actions by name
 (**Walk**, **Light Attack**), so you can change the keys there freely, but not the action names. **Heavy Attack** (K) exists but does nothing yet.
 
 ## Game flow
@@ -82,11 +85,12 @@ The bindings live in `Assets/Input Systems/PlayerInput.inputactions`. The code l
 ```
 Menu ──Play → Versus / Training──► CharacterSelect ──Start──► FightingScene ──match over (Versus)──► Retry (new match) / Quit (→ Menu)
  ▲   ◄────Back (nothing picked)────┘      ▲         │
- │                                        └─Escape──┘
+ │                                        └─Escape → pause menu → Character Select──┘
+Menu ──Play → Replays → Watch──► FightingScene (replay) ──end / pause menu → Main Menu──► Menu (Replays page)
 Exit → quits the game (stops Play mode in the Editor)
 ```
 
-The **mode** is chosen on the Menu: **Play** opens a page with **Versus** and **Training** (Back or Escape returns). On **Character Select**, player 1 picks a fighter, then the opponent's fighter, then Start. In Versus, a button under each side chooses its controller: Player, Scripted CPU, PPO agent or DQN agent (only one side can be the Player).
+The **mode** is chosen on the Menu: **Play** opens a page with **Versus**, **Training** and **Replays** (Back or Escape returns); **Options** opens a page with the music and effects volume (the same settings as the pause menu); **Controls** shows the keys and lets the player change them; **Replays** lists the saved matches, newest first (date, characters, controllers, result), to watch again or delete. On **Character Select**, player 1 picks a fighter, then the opponent's fighter, then Start. In Versus, a button under each side chooses its controller: Player, Scripted CPU, PPO agent or DQN agent (only one side can be the Player).
 The mode and picks are carried to the fight scene in `MatchSettings`.
 
 | | **Versus** | **Training** |
@@ -94,7 +98,7 @@ The mode and picks are carried to the fight scene in `MatchSettings`.
 | Opponent | Scripted CPU (default), PPO agent or DQN agent | Dummy (Idle / Attack / Block, keys 1 / 2 / 3) |
 | Timer and rounds | 100 s rounds, first to 2 | None: the fight never ends (no intro, timer and round markers hidden) |
 | Health | Lost for the whole round | Refills once a fighter has been free for 1 s (`refillDelayTicks` 60), or right away after a "KO" |
-| Match end | Winner shown, then Retry / Quit | — (leave with **Escape**) |
+| Match end | Winner shown, then Retry / Quit | — (leave through the pause menu, **Escape**) |
 | Match logs | Saved | Not saved (MatchRecorder → **Record Training** to change that) |
 
 ---
@@ -174,6 +178,13 @@ With a **MatchRecorder** on the RoundManager's GameObject, every match is saved 
 on its tick. The round results (health and positions) let a replay check that it came out the same.
 A log only replays correctly with the **same gameplay numbers**: if a character's `dataHash` differs from the current data, the numbers were changed since.
 
+The game does this on the **Replays** page (Play → Replays; `ReplayMenu`, `ReplaySession`, `ReplayPlayer`): both sides get a
+`ReplayController` that returns the recorded command on each tick, the rules come from the log, round restarts (R)
+happen on the recorded tick, and at the end the replay says whether every round came out the same (winner and health).
+Logs recorded with older character numbers are marked "(older version)" in the list and may not play out the same.
+Deleting a match in the **Editor** moves its log to `MatchLogs/deleted/` (the logs are the playtest data, and
+`MatchLogs/` is not in git); in a build it is deleted for good.
+
 ---
 
 ## Opponents
@@ -188,7 +199,7 @@ The current state is shown in the top-left corner.
 |---|---|---|---|
 | **1** | **Idle** | Stands still | Testing damage and combos |
 | **2** | **Attack** | Stands still and attacks again as soon as it can | Testing counter hits, trades and punishes |
-| **3** | **Block** | **Guards in place** (no walking back), crouching against lows, so every attack is blocked. Then **attacks back** when blockstun ends: 50% of the time after a blocked attack, always after a blocked follow-up | Testing blockstun, chip damage, frame advantage on block, and whether your attacks are safe |
+| **3** | **Block** | **Only blocks**: guards in place (no walking back) and crouches against lows, so every attack is blocked. It never attacks back | Practising against a blocking opponent: blockstun, chip damage, pushback, frame advantage on block |
 
 ### CPU (`ScriptedCPU`)
 The rule-based AI and the baseline for the RL agent. Every 8 ticks it decides: block if a nearby attack is in startup
@@ -212,7 +223,7 @@ Assets/
   Animations/      Animator controllers and clips
   Sprites/         Characters (Aseprite files), stage and UI art
   Input Systems/   PlayerInput.inputactions (Walk, Light Attack, Heavy Attack)
-  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game: ppo_v2_tuned, dqn_v2_tuned) + the v1 agents
+  Resources/Models/  fighter_ppo.onnx, fighter_dqn.onnx (the agents in the game: ppo_v3_3m, dqn_v3_3m) + the v1 agents
   Editor/          NeuralOpponentChecks (Tools > Fighting Game menu)
 rl/                RL training and evaluation in Python (see rl/README.md)
 MatchLogs/         recorded matches (MatchRecorder)
@@ -307,19 +318,23 @@ In short:
 
 - **MDP:** the agent decides every 4 ticks between move (stay / forward / back = block) × crouch × attack (none /
   attack / follow-up), sees 47 numbers about both fighters and the opponent's habits, and is rewarded for damage
-  dealt and taken, +1 / −1 for winning / losing a round, −0.5 for a draw by time-out.
-- **Opponents:** a curriculum from the idle dummy, through the block and attack dummies, the random-style CPU and
-  the hard CPUs (a punishing CPU and a faster random CPU), to **self-play** against earlier copies of itself (70% of
-  rounds: half the newest copy, half a random older one; the rest are the scripted opponents). Agents never fight
-  other agents: PPO and DQN never train or evaluate against each other.
+  dealt and taken (hits it doesn't block cost 1.5×), +1 / −1 for winning / losing a round, −0.5 for a draw by
+  time-out.
+- **Opponents:** a curriculum from the idle dummy, through the attack dummy and then the block dummy (one stage
+  each), the random-style CPU and the hard CPUs (a punishing CPU and a faster random CPU), to **self-play** against
+  earlier copies of itself (70% of rounds: half the newest copy, half a random older one; the rest are the scripted
+  opponents). Agents never fight other agents: PPO and DQN never train or evaluate against each other.
+- The 1.5× penalty and the separate dummy stages date from 18 Dec 2026; the agents in the game were trained with
+  both. The earlier agents had both dummies in one stage and hits blocked or not costing the same.
 - **Settings:** CleanRL's algorithms with settings tuned for this game by a random hyperparameter search
   (`rl/hpsearch.py`: each trial is the first 750k steps of a full run, scored by its mean return against the 8
   scripted opponents).
 - **Output:** a log, CSVs, TensorBoard, checkpoints and an evaluation report per run, in `rl/runs/<run-name>/`.
-- **Current agents** (`ppo_v2_tuned`, `dqn_v2_tuned`: 2M steps each with the best settings of a hyperparameter
-  search, `rl/hpsearch.py`): both win every round against all 8 scripted opponents. PPO K.O.s every opponent; DQN
-  every one except the block dummy, which it beats on time. Before tuning, DQN stopped walking in during self-play
-  and won on time against a player who stands still. Details: [rl/README.md](rl/README.md#current-agents).
+- **Current agents** (`ppo_v3_3m`, `dqn_v3_3m`: 3M steps each with the tuned settings, the six-stage curriculum
+  and the 1.5× penalty): each beats its own 2M version head to head (PPO 66%, DQN 80% of 400 matches). PPO wins
+  every match against all 8 scripted opponents and blocks about 27% of the attacks that reach it. DQN blocks 75%,
+  but long self-play made it more aggressive and it now wins only 45% of matches against the block dummy (the 2M
+  version won all of them). Details: [rl/README.md](rl/README.md#current-agents).
 
 ### Playing against a trained agent
 
@@ -332,11 +347,12 @@ checks that Unity's outputs equal PyTorch's.
 
 ## Roadmap
 
-1. **Final runs:** PPO and DQN with the tuned settings, seeds 2, 3, 4 (seed 1 was used by the search)
-2. **Agents:** compare PPO and DQN over those seeds: against the fixed scripted opponents (`rl/evaluate.py`), learning
-   speed, play style. A PPO vs DQN head-to-head needs a new script first (see Status)
-3. **Play tests:** human players against the agents in the game
-4. **Game:** pause menu, controls screen, local 2 players, replay player for the match logs, Windows build test
+1. **Game:** Windows build test, then feature freeze (the pause menu, controls screen and replays are done;
+   local 2 players is not planned)
+2. **Play tests:** human players against the PPO and DQN agents in the game (the Replays page shows their matches again)
+3. **Thesis:** the PPO vs DQN comparison uses the seed-1 agents in the game, `ppo_v3_3m` / `dqn_v3_3m`: the evaluation against
+   the fixed scripted opponents (`rl/evaluate.py`), the training curves, play style, and head to head (`rl/head_to_head.py`).
+   One seed per algorithm is a stated limitation
 
 ## Known limitations
 

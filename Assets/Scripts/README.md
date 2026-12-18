@@ -7,7 +7,7 @@ Data (assets)         CharacterData, AttackData, CharacterRoster, ColorPalette
 Fighter               BaseFighter → Fighter, FighterAnimator, Health, SpriteRecolor
 Control               FighterCommand / IFighterController, PlayerController, TrainingDummy, ScriptedCPU
 Match                 MatchSetup, RoundManager, MatchSettings, FrameRateLock
-UI / menus            HealthBar, RoundHUD, MatchEndMenu, MainMenu, CharacterSelectMenu
+UI / menus            HealthBar, RoundHUD, MatchEndMenu, PauseMenu, MainMenu, ControlsMenu, CharacterSelectMenu
 Audio                 SoundManager
 RL agent              NeuralOpponent, FighterObservations, OpponentProfile, GameLog
 ```
@@ -169,7 +169,7 @@ and `OnGUI` shows the current state in the top-left corner.
 |---|---|
 | Idle | nothing |
 | Attack | requests a random standing attack every tick (it comes out as soon as the fighter is free), and always the follow-up when a hit or block allows it |
-| Block | sends `guard` (blocks in place, no walking back) and crouches when the opponent's current attack is a low. **Attacks back after blocking:** when blockstun ends it counter-attacks with `counterChance` (50%), or `counterAfterFollowUpChance` (100%) after a blocked follow-up (−12 on block, so the stab punishes it). The counter is the first attack that reaches (the low stab after blocking a low), walking in for up to `counterWindowTicks` (12) when out of reach, with the follow-up if it hits; then it guards again. Set both chances to 0 for the old block-only dummy. `rl/fightsim/controllers.py` has the same logic |
+| Block | **Only blocks**, for practising against a blocking opponent: sends `guard` (blocks in place, no walking back) and crouches when the opponent's current attack is a low, so every attack is blocked. It never attacks back. (The RL training's block dummy in `rl/fightsim/controllers.py` is different: it counter-attacks after blocking, to teach the agents that a blocked follow-up is unsafe) |
 
 ### `ScriptedCPU.cs`
 Rule-based AI and the RL baseline, set up with `Init(opponent)`. `Decide` runs every `reactionTicks`:
@@ -183,7 +183,9 @@ block (chance, crouching against lows) if `IsThreatened` → attack (chance) if 
 - **Follow-up:** checked every tick. When `FollowUpAvailable`, it decides once and presses after `followUpDelayTicks` (2): `followUpChance` (80%) after a hit, where it combos, but only `followUpOnBlockChance` (15%) after a block (`FollowUpAfterBlock`), where it can be punished.
 - A knocked-down opponent can't be hit, so `AttackWouldReach` is false and the CPU just walks in while it gets up.
 - `Roll(chance)` makes a weighted random yes/no.
-- All randomness comes from `System.Random(seed)`, so runs are repeatable.
+- All randomness comes from one `System.Random`. With `randomSeed` on (the default) its seed comes from the clock
+  (`RandomSeed.FromClock`), new every match and different for P1 and P2, so the CPU never plays a match the same
+  way twice. Off, it always uses `seed`, so a test can be repeated. The seed used (`Seed`) is saved in the match log.
 
 ---
 
@@ -202,7 +204,7 @@ Builds the match in `Awake`:
 5. Gives P2 the alt palette in a mirror match.
 6. Sets up the health bars, calls `RoundManager.SetTrainingMode` (Training or not), then `RoundManager.SetFighters`.
 
-**Escape** loads `menuScene` (CharacterSelect). Helpers: `GetOrAdd<T>`, `SetEnabled<T>`.
+**Escape** loads `menuScene` (CharacterSelect), but only in a scene without a `PauseMenu`; with one, Escape belongs to the pause menu. Helpers: `GetOrAdd<T>`, `SetEnabled<T>`.
 
 ### `RoundManager.cs`
 The referee and the clock. `fighters[0]` is P1 and `fighters[1]` is P2.
@@ -227,7 +229,8 @@ The referee and the clock. `fighters[0]` is P1 and `fighters[1]` is P2.
 | `maxTicksPerFrame` | Caps catch-up after a hitch via `Time.maximumDeltaTime` (slow down instead of jumping) |
 | `logFrameAdvantage` | Logs who acts first after each hit or block |
 | `trainingMode`, `SetTrainingMode`, `IsTrainingMode`, `refillDelayTicks` | Training: no intro, no timer, no KO or rounds; `RefillHealth` refills a fighter after `refillDelayTicks` (60) free ticks, or right away after a KO |
-| **R** / **Shift + R** | Restart the round / restart the match |
+| **R** / **Shift + R** | Restart the round / restart the match (off when `AllowManualRestart` is false, e.g. during a replay) |
+| `ApplyRules(...)`, `RestartRound()`, `BeforeTick` (event), `Halted`, `AllowManualRestart` | For replays: the logged rules, an R restart on the logged tick (`BeforeTick` fires at the start of every tick), and stopping the fight at the end of an unfinished log |
 
 The timer counts **ticks** (6000 for 100 s), not real time, so it's exact and the same on every run.
 
@@ -240,19 +243,73 @@ Writes a JSON log per match (put it on the RoundManager's GameObject): setup, in
 | Member | Purpose |
 |---|---|
 | `record`, `recordTraining`, `saveUnfinished`, `logAttackStarts`, `folderName` | Options. Training mode isn't logged unless `recordTraining`. Turn `record` off for RL training |
-| `OnMatchStarted` | New log: rules, players (character, controller, `DataHash`), and saves an unfinished previous match (Shift + R) |
+| `OnMatchStarted` | New log: rules, players (character, controller, `DataHash`, the CPU's / agent's `seed`), and saves an unfinished previous match (Shift + R) |
 | `OnCommandsRead` | Every tick: each fighter's `LastCommand`, written only when it changes (`Pack` compares them) |
 | `OnHitApplied`, `OnTickFinished` | Stats and events: hits, blocks, damage, knockdowns; attacks started (via `AttackSerial`) |
 | `OnRoundEnded`, `OnMatchEnded` | Round results (health, positions), then the summary and `Save()` |
 | `OnManualRestart` | R / Shift + R become events, so a replay restarts at the same tick |
 | `OnDestroy` | Leaving the scene saves an unfinished match (`endedBy` = quit) |
-| `DataHash(data)` | Fingerprint of a character's gameplay numbers: shows if a log was recorded with different data |
+| `DataHash(data)` | Fingerprint of a character's gameplay numbers: shows if a log was recorded with different data (public: the replay page uses it) |
+| `LogFolder()` | Where the logs are: `<project>/MatchLogs` in the Editor, `persistentDataPath/MatchLogs` in a build |
+
+Nothing is recorded while a replay is watched (`ReplaySession.IsActive`).
 
 `moveX` is stored as -1 / 0 / +1. The fighter only uses its sign past ±0.1, so this replays exactly.
 
+### Replays: `ReplaySession.cs` (static), `ReplayController`, `ReplayPlayer.cs`, `ReplayMenu.cs`, `ReplayRow.cs`
+A saved match is played again from its log: the same characters, start positions and rules, and every recorded input
+fed back on its tick. The game is deterministic, so the same match plays out (the Python parity test checks this too).
+
+| Script | Where | What it does |
+|---|---|---|
+| `ReplaySession` (static) | — | The picked log and characters, carried into the fight scene like `MatchSettings`. `Load(path)`, `FindCharacter(roster, name)`, `SameNumbers` (`dataHash` check), `ControllerName`, `ResultText`. `ReturnToReplays` makes the main menu open the Replays page again |
+| `ReplayController` | in `ReplaySession.cs` (plain class, `IFighterController`) | One side of the replay: returns the logged command for `RoundManager.MatchTick` (the last change stays until the next one) |
+| `MatchSetup` | FightingScene | `BuildReplay()` when `ReplaySession.IsActive`: spawns the characters at the logged `startX` / facing, gives both a `ReplayController`, applies the logged rules (`RoundManager.ApplyRules`) and turns R off |
+| `ReplayPlayer` | FightingScene, on the Canvas | Shows `replayLabel` / `infoText`; restarts rounds on the logged R ticks (`RoundManager.BeforeTick`); compares every round end with the log (winner, health); at the end (winner shown, or the end of an unfinished log: `RoundManager.Halted`) shows `endPanel` with `watchAgainButton` (reloads the scene) and `backButton` / Escape (main menu → Replays page), and `checkText` says whether the replay matched |
+| `ReplayMenu` | Menu scene, on the Replays page | Reads `MatchLogs/*.json` when the page opens, newest first, one copy of `rowTemplate` per match under `listContent` (a Scroll View's Content with a Vertical Layout Group + Content Size Fitter). **Watch** starts the replay, **Delete** / `deleteAllButton` remove logs (asked first on `confirmPanel` with `confirmYesButton` / `confirmNoButton`, if set). Keeps the keyboard-selected row in view. In the Editor deleted logs go to `MatchLogs/deleted/` (`keepDeletedInEditor`) |
+| `ReplayRow` | on the row template | `dateText`, `charactersText`, `controllersText`, optional `resultText` (result, "(older version)" when the `dataHash` differs, "Character missing"), `watchButton`, `deleteButton` |
+
+During a replay the pause menu works as usual (Escape: Continue). Its Character Select button is hidden but keeps its
+place (so the buttons don't move), and Main Menu is relabelled `replayExitLabel` ("Exit") and returns to the Replays page; the Retry / Quit menu (`MatchEndMenu`) isn't used.
+
+### `ControlsMenu.cs` and `KeyBindings.cs` (static)
+The controls layout on the main menu's controls page: **Right**, **Left**, **Crouch** and **Light Attack**, each in a
+key box: an Image with a **Button** component and a TMP text child that shows the key (keys are caught, never typed).
+
+- The boxes are locked until **Change Layout**. Then clicking a box (or Enter on it) waits for a key (`InputSystem.onAnyButtonPress`,
+  keyboard only); Escape cancels that key. **Save** applies and saves the keys, the page's **Back** button (or Escape) throws the changes away and stays on the page (`CancelEditing`; when not changing, Back returns to the main menu),
+  **Reset** fills in the defaults (kept only on Save). Leaving the page without Save throws the changes away.
+- Picking a key another action already has **swaps** them: the other action gets this one's old key, or no key if
+  this one had none (shown as "-"). **Save** is refused while an action has no key. Escape (pause) and R (restart
+  round) can't be used.
+- `noteText` is filled in with the moves that have no key of their own: block = back, crouch block = crouch + back,
+  low attack = crouch + attack, follow-up = forward + attack (with the current keys).
+- `BlocksEscape` stops the main menu's Escape (Back) while a key is being caught. Put the script on the controls page (or under it).
+
+`KeyBindings` stores the player's keys as binding overrides on the PlayerInput asset (the defaults stay in the asset),
+saved as JSON in PlayerPrefs. `PlayerController.Init` calls `KeyBindings.LoadSaved`, so every fight uses them.
+Fields: `actions` (the PlayerInput asset), the four key boxes (`rightBox`, `leftBox`, `crouchBox`, `lightAttackBox`), `changeLayoutButton`, `saveButton`, and optional
+`resetButton`, `noteText`, `statusText`. There is no separate Cancel field: MainMenu's Back asks `IsEditing` first.
+
+### `PauseMenu.cs`
+The pause menu of the fight scene. **Escape** (or **Start** on a gamepad) opens and closes it; not while the
+Retry / Quit menu is up. Open, it sets `Time.timeScale = 0`, which stops `FixedUpdate`: the timer, the fighters, the AI
+and the match log all stop on the same tick and go on from exactly there. The music plays at 30% and the fight sounds
+pause (`SoundManager.SetPaused`). R (restart) and attack presses are ignored while paused.
+
+| Field | Use |
+|---|---|
+| `panel` | The object holding the buttons and sliders. Put the script on the **Canvas**, not on this panel, and untick the panel |
+| `continueButton` | Closes the menu, the fight goes on |
+| `characterSelectButton` | Back to character select (the picks are cleared; mode and controllers stay) |
+| `mainMenuButton` | Back to the main menu |
+| `musicSlider`, `effectsSlider` | Volume 0 to 1 (`SoundManager.MusicLevel` / `EffectsLevel`, saved in PlayerPrefs; the main menu's options page sets the same values) |
+
+Every field is optional. Leaving the scene always sets the time scale back to 1.
+
 ### `MatchEndMenu.cs`
 Shows `panel` (with `retryButton` and `quitButton`) when `RoundManager.WaitingForRetry`, and selects Retry so the keyboard works.
-**Retry** = `RoundManager.StartMatch()` (same fighters, 0 - 0). **Quit** loads `quitScene` (Menu).
+**Retry** = `RoundManager.StartMatch()` (same fighters, 0 - 0). **Quit** loads `quitScene` (Menu). Not shown during a replay (`ReplayPlayer` has its own end menu).
 Put the script on the Canvas, **not** on the panel: a hidden object stops running its scripts.
 
 ### `RoundHUD.cs`
@@ -285,10 +342,11 @@ Engine (`com.unity.ai.inference`), with no ML-Agents trainer or Academy. `Init(m
 It reproduces the training environment: a decision every `decisionPeriod` (4) ticks, held in between, with an attack press
 held until it comes out. Observations come from `FighterObservations`, including its own `OpponentProfile` (reset each round).
 - **PPO:** one choice per branch from the 8 actor logits, with the follow-up masked when unavailable. The choice is sampled
-  (`samplePolicy`, as in training and evaluation) or the most likely one.
+  (`samplePolicy`, as in training and evaluation) or the most likely one. The sampling seed comes from the clock
+  every match (`randomSeed`, on by default; off: `seed` + side) and is saved in the match log. DQN uses no randomness.
 - **DQN:** the joint action with the highest of the 18 Q values; an unavailable follow-up is played as "no attack".
 
-Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the tuned agents, `rl/runs/ppo_v2_tuned` and `dqn_v2_tuned`, final checkpoints, since 8 Dec; the PPO network has two
+Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the 3M agents, `rl/runs/ppo_v3_3m` and `dqn_v3_3m`, final checkpoints, since 18 Dec; before them the tuned agents `ppo_v2_tuned` / `dqn_v2_tuned`; the PPO network has two
 hidden layers of 512, the DQN one 120 and 84), written by
 `rl/export_onnx.py` (input `obs` [1, 47]; output `logits` [1, 8] or `q_values` [1, 18]). The earlier v1 agents are kept as
 `fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx` (assign them to `MatchSetup`'s `ppoModel` / `dqnModel` to use them). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
@@ -344,6 +402,8 @@ The files are in `Assets/Resources/Sounds`; the file for each sound and the volu
 | The match ends | `new_tuba` + `win_crowd` (low, in the background; stops on Retry or leaving the arena) |
 
 It only reads the `RoundManager` events and the fighters, so the fight and the RL agents are not affected.
+`MusicLevel` / `EffectsLevel` (0 to 1, saved in PlayerPrefs) scale the volumes; `SetPaused(true)` plays the music at
+30% and pauses the fight sounds. Menu sounds use their own source, so buttons still click while paused.
 
 ---
 
@@ -355,7 +415,7 @@ over `slideDuration`. `SetTarget(health, portrait)` is called by MatchSetup. Set
 to mirror the bar for player 2.
 
 ### `MainMenu.cs` (Menu scene)
-**Play** opens the mode page (`modePage`, hiding `mainPage`); **Back** or Escape returns. **Versus** / **Training** set `MatchSettings.mode`, clear the picks and load CharacterSelect. **Exit** quits (it stops Play mode in the Editor).
+**Play** opens the mode page (`modePage`, hiding `mainPage`); **Back** or Escape returns. **Versus** / **Training** set `MatchSettings.mode`, clear the picks and load CharacterSelect. **Options** opens the options page (`optionsPage`): `musicSlider` / `effectsSlider` set the same saved volumes as the pause menu (`SoundManager.BindVolumeSlider`), `optionsBackButton` or Escape returns. **Controls** opens the controls page (`controlsPage`, holding the `ControlsMenu` key layout); `controlsBackButton` or Escape returns (not while a key is being caught). **Replays** (`replaysButton`, on the mode page) opens the replays page (`replaysPage`, holding `ReplayMenu`; it re-reads the logs each time it opens); `replaysBackButton` or Escape returns to the mode page (while a "Delete?" question is up, they answer No). Coming back from a replay opens this page again. The options, controls and replays fields are optional. **Exit** quits (it stops Play mode in the Editor).
 
 ### `CharacterSelectMenu.cs` (CharacterSelect scene)
 - Builds one button per roster character (it fills a child Image named **Portrait**).

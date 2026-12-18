@@ -131,12 +131,12 @@ class EpisodeMonitor:
 class Curriculum:
     """The stage goes up once the smoothed episode reward passes the lesson threshold (after min_lesson_length
     episodes in the stage), or after max_lesson_length episodes (0 = no limit) even below it.
-    Stages: 0 idle dummy, 1 block/attack dummy, 2 random-style CPU, 3 hard CPUs, 4 self-play (+ the scripted
-    opponents). Without the hard stage, self-play is stage 3."""
+    Stages: 0 idle dummy, 1 attack dummy, 2 block dummy, 3 random-style CPU, 4 hard CPUs, 5 self-play (+ the
+    scripted opponents). Without the hard stage, self-play is stage 4."""
 
-    def __init__(self, thresholds=(1.5, 0.8, 1.0, 1.0), min_lesson_length=(200, 500, 500, 500),
-                 round_seconds=(30.0, 45.0, 100.0, 100.0, 100.0), window: int = 100, enabled: bool = True,
-                 max_lesson_length=(0, 0, 0, 1500)):
+    def __init__(self, thresholds=(1.5, 0.8, 0.8, 1.0, 1.0), min_lesson_length=(200, 500, 500, 500, 500),
+                 round_seconds=(30.0, 45.0, 45.0, 100.0, 100.0, 100.0), window: int = 100, enabled: bool = True,
+                 max_lesson_length=(0, 0, 0, 0, 1500)):
         self.thresholds = list(thresholds)
         self.min_lesson = list(min_lesson_length)
         self.max_lesson = list(max_lesson_length) + [0] * (len(self.thresholds) - len(max_lesson_length))

@@ -5,7 +5,7 @@ envs can run it inside env.step() for the opponent's side. It acts like the trai
   PPO  samples each branch (move / crouch / attack) from the actor's logits, the follow-up masked when unavailable
   DQN  takes the joint action with the highest Q value (with probability `epsilon` a random one)
 
-Self-play schedule (the last curriculum stage: 4, or 3 without the hard stage; see fightenv.env): when the agent
+Self-play schedule (the last curriculum stage: 5, or 4 without the hard stage; see fightenv.env): when the agent
 reaches the stage the pool gets its first snapshot, then a new one every `snapshot_interval` steps (the oldest is
 dropped past `max_size`). Each self-play round the opponent is the newest snapshot (latest_share of the rounds) or a
 random older one, which keeps the agent from only learning to beat its latest self (fictitious self-play). The rest
@@ -86,7 +86,7 @@ class SelfPlayPool:
     """The snapshots the self-play opponent is drawn from. The trainers call update() regularly."""
 
     def __init__(self, snapshot_interval: int = 50_000, max_size: int = 10, latest_share: float = 0.5,
-                 dqn_epsilon: float = 0.05, start_stage: int = 4):
+                 dqn_epsilon: float = 0.05, start_stage: int = 5):
         self.snapshot_interval = snapshot_interval
         self.max_size = max_size
         self.latest_share = latest_share

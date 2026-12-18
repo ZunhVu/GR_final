@@ -37,6 +37,7 @@ public class CharacterSelectMenu : MonoBehaviour
 
     private void Start()
     {
+        ReplaySession.Clear();   // picking characters means a real match, not a replay
         foreach (CharacterData c in roster.characters)
         {
             if (c == null) continue;

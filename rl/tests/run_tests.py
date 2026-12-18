@@ -234,6 +234,22 @@ def env_reward_matches_damage():
 
 
 @test
+def unblocked_hits_cost_more_than_blocked_ones():
+    from types import SimpleNamespace
+    from fightenv import FightingEnv
+    for factor, hit, blocked in ((None, -0.06, -0.01), (1.0, -0.04, -0.01)):   # None: the default (1.5)
+        kw = {} if factor is None else {"unblocked_hit_penalty": factor}
+        env = FightingEnv(opponent="dummy_idle", **kw)
+        env.reset(seed=1)
+        got = []
+        for hit_type, damage in ((NORMAL, 4), (BLOCKED, 1)):   # a stab: 4 damage, 1 chip damage when blocked
+            env._step_reward = 0.0
+            env._on_hit(SimpleNamespace(attacker=env.opp, target=env.me), hit_type, damage)
+            got.append(env._step_reward)
+        assert np.allclose(got, [hit, blocked]), (factor, got)
+
+
+@test
 def env_is_deterministic_with_seed():
     from fightenv import FightingEnv
     def run():
@@ -362,7 +378,7 @@ def curriculum_self_play_stage_uses_the_snapshot_pool():
             return 0, 0, 0
 
     scripted = ("dummy_idle", "dummy_block", "dummy_attack", "cpu_random", "cpu_random_fast", "cpu_punisher")
-    for stage, hard in ((4, True), (3, False)):       # self-play: stage 4, or 3 without the hard stage (v2)
+    for stage, hard in ((5, True), (4, False)):       # self-play: stage 5, or 4 without the hard stage
         env = FightingEnv(opponent="curriculum", curriculum_stage=stage, self_play_share=1.0, round_seconds=5,
                           hard_stage=hard)
         env.reset(seed=0)
@@ -376,9 +392,29 @@ def curriculum_self_play_stage_uses_the_snapshot_pool():
 
 
 @test
+def curriculum_stages_play_their_opponents():
+    from fightenv import FightingEnv
+    expected = {0: {"dummy_idle"}, 1: {"dummy_attack"}, 2: {"dummy_block"}, 3: {"cpu_random"}}
+    for stage, names_expected in expected.items():
+        env = FightingEnv(opponent="curriculum", curriculum_stage=stage, earlier_stage_chance=0.0)
+        names = set()
+        for k in range(20):
+            env.reset(seed=k)
+            names.add(env.opponent_name)
+        assert names == names_expected, (stage, names)
+        assert env.match.round_seconds == (30.0, 45.0, 45.0, 100.0)[stage], (stage, env.match.round_seconds)
+    env = FightingEnv(opponent="curriculum", curriculum_stage=2)     # 10%: an earlier stage (idle or attack dummy)
+    names = set()
+    for k in range(200):
+        env.reset(seed=k)
+        names.add(env.opponent_name)
+    assert names == {"dummy_idle", "dummy_attack", "dummy_block"}, names
+
+
+@test
 def curriculum_hard_stage_plays_the_hard_cpus():
     from fightenv import FightingEnv
-    env = FightingEnv(opponent="curriculum", curriculum_stage=3, earlier_stage_chance=0.0, round_seconds=5)
+    env = FightingEnv(opponent="curriculum", curriculum_stage=4, earlier_stage_chance=0.0, round_seconds=5)
     names = set()
     for k in range(40):
         env.reset(seed=k)
@@ -410,20 +446,23 @@ def punisher_beats_the_scripted_cpu():
 @test
 def curriculum_hard_stage_has_a_round_limit_and_self_play_starts_after_it():
     from agents.common import Curriculum
-    cur = Curriculum(thresholds=(0.0, 0.0, 0.0, 9.0), min_lesson_length=(1, 1, 1, 1),
-                     max_lesson_length=(0, 0, 0, 30), window=1)
-    for _ in range(3):
+    cur = Curriculum(thresholds=(0.0, 0.0, 0.0, 0.0, 9.0), min_lesson_length=(1, 1, 1, 1, 1),
+                     max_lesson_length=(0, 0, 0, 0, 30), window=1)
+    for _ in range(4):
         cur.add(1.0)
-    assert cur.stage == 3 and not cur.forced
+    assert cur.stage == 4 and not cur.forced
     for k in range(29):
         assert not cur.add(-1.0)                 # far below the threshold
-    assert cur.add(-1.0) and cur.stage == 4 and cur.forced and cur.final
+    assert cur.add(-1.0) and cur.stage == 5 and cur.forced and cur.final
     import train as train_mod
-    for extra, sp_stage, n in (([], 4, 4), (["--no-hard-stage"], 3, 3)):
+    for extra, sp_stage, n in (([], 5, 5), (["--no-hard-stage"], 4, 4)):
         run = train_mod.TrainingRun(train_mod.parse_args(["--algo", "ppo", "--runs-dir", tempfile.mkdtemp(),
                                                           *extra]), None, {})
-        assert run.self_play.start_stage == sp_stage and len(run.curriculum.thresholds) == n
-        assert len(run.curriculum.round_seconds) == n + 1
+        cur = run.curriculum
+        assert run.self_play.start_stage == sp_stage and len(cur.thresholds) == n
+        assert len(cur.round_seconds) == n + 1
+        assert cur.thresholds[:4] == [1.5, 0.8, 0.8, 1.0] and cur.min_lesson[:4] == [200, 500, 500, 500]
+        assert cur.round_seconds[:3] == [30.0, 45.0, 45.0], cur.round_seconds
         run.writer.close()
 
 

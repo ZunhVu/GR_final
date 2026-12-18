@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 /// <summary>
 /// All music and sound effects. It creates itself when the game starts (nothing to add to a scene) and stays across scenes,
@@ -8,16 +9,22 @@ using UnityEngine.SceneManagement;
 ///   Music:  one looping track per scene (menu, character select, battle).
 ///   Fight:  listens to the RoundManager and the fighters. It only reads them, so the fight (and the RL agents) are not affected.
 ///   Menus:  button code calls SoundManager.Play(SoundManager.Sfx.Button) etc.
+///   Volume: MusicLevel / EffectsLevel (0 to 1, set by the pause menu's sliders, saved between sessions).
+///   Pause:  SetPaused(true) lowers the music and pauses the fight sounds; menu sounds still play.
 /// The sound files are in Assets/Resources/Sounds; the file for each sound and the volumes are below.
 /// </summary>
 public class SoundManager : MonoBehaviour
 {
     public enum Sfx { Button, CharacterPick, SelectFinish, FollowUp, Block, Hit, Knockdown, CountdownHorn, MatchEndTuba }
 
-    // ---- volumes (0 to 1): change them here ----
+    // ---- base volumes (0 to 1): change them here; the player's sliders scale them ----
     private const float MusicVolume = 0.4f;
     private const float SfxVolume = 0.9f;
     private const float CrowdVolume = 0.3f;   // the crowd at the end of a match plays low, in the background
+    private const float PausedMusicFactor = 0.3f;   // the music while the game is paused: 30% of its volume
+
+    // menu sounds go through their own source, which keeps playing while the game is paused
+    private static readonly HashSet<Sfx> MenuSounds = new HashSet<Sfx> { Sfx.Button, Sfx.CharacterPick, Sfx.SelectFinish };
 
     // file name in Assets/Resources/Sounds (without the extension) for each sound
     private static readonly Dictionary<Sfx, string> SfxFiles = new Dictionary<Sfx, string>
@@ -47,6 +54,7 @@ public class SoundManager : MonoBehaviour
     private AudioSource music, sfx, crowd;
     // Block and hit each have their own source: a new block (or hit) stops the one still ringing and starts again
     private AudioSource blockSource, hitSource;
+    private AudioSource uiSource;
 
     // the fight being listened to
     private RoundManager round;
@@ -57,6 +65,73 @@ public class SoundManager : MonoBehaviour
     public static void Play(Sfx s)
     {
         if (instance != null) instance.PlayOneShot(s);
+    }
+
+    // The player's volume settings, 0 (silent) to 1 (full). Saved in PlayerPrefs, so they stay after the game is closed.
+    public static float MusicLevel
+    {
+        get => Level("MusicVolume");
+        set => SetLevel("MusicVolume", value);
+    }
+
+    public static float EffectsLevel
+    {
+        get => Level("EffectsVolume");
+        set => SetLevel("EffectsVolume", value);
+    }
+
+    // Hooks a UI slider (0 to 1) to the music or effects volume: it starts at the saved value and sets it when moved.
+    // Used by the pause menu and the main menu's options page, so both always show the same settings.
+    public static void BindVolumeSlider(Slider slider, bool music)
+    {
+        if (slider == null) return;
+        slider.minValue = 0f;
+        slider.maxValue = 1f;
+        slider.wholeNumbers = false;
+        slider.SetValueWithoutNotify(music ? MusicLevel : EffectsLevel);
+        if (music) slider.onValueChanged.AddListener(v => MusicLevel = v);
+        else slider.onValueChanged.AddListener(v => EffectsLevel = v);
+    }
+
+    public static bool IsPaused { get; private set; }
+
+    // Paused: the music plays quieter, and the fight sounds (hits, blocks, the crowd, the horn...) stop where they are
+    // and go on from there when unpaused. Menu sounds (buttons) still play.
+    public static void SetPaused(bool paused)
+    {
+        if (IsPaused == paused) return;
+        IsPaused = paused;
+        if (instance == null) return;
+        foreach (AudioSource s in instance.FightSources())
+        {
+            if (paused) s.Pause();
+            else s.UnPause();
+        }
+        instance.ApplyVolumes();
+    }
+
+    private static float Level(string key) => Mathf.Clamp01(PlayerPrefs.GetFloat(key, 1f));
+
+    private static void SetLevel(string key, float value)
+    {
+        PlayerPrefs.SetFloat(key, Mathf.Clamp01(value));
+        if (instance != null) instance.ApplyVolumes();
+    }
+
+    private IEnumerable<AudioSource> FightSources()
+    {
+        yield return sfx;
+        yield return crowd;
+        yield return blockSource;
+        yield return hitSource;
+    }
+
+    private void ApplyVolumes()
+    {
+        float m = MusicLevel, e = EffectsLevel;
+        music.volume = MusicVolume * m * (IsPaused ? PausedMusicFactor : 1f);
+        sfx.volume = blockSource.volume = hitSource.volume = uiSource.volume = SfxVolume * e;
+        crowd.volume = CrowdVolume * e;
     }
 
     // ---------- setup ----------
@@ -77,6 +152,8 @@ public class SoundManager : MonoBehaviour
         crowd = NewSource(false, CrowdVolume);
         blockSource = NewSource(false, SfxVolume);
         hitSource = NewSource(false, SfxVolume);
+        uiSource = NewSource(false, SfxVolume);
+        ApplyVolumes();
         SceneManager.sceneLoaded += OnSceneLoaded;
         OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);   // the first scene is already loaded
     }
@@ -99,6 +176,7 @@ public class SoundManager : MonoBehaviour
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         if (mode != LoadSceneMode.Single) return;
+        SetPaused(false);   // a new scene never starts paused
         if (SceneMusic.TryGetValue(scene.name, out string track)) PlayMusic(track);
         crowd.Stop();   // the end-of-match crowd doesn't follow you out of the arena
 
@@ -177,7 +255,7 @@ public class SoundManager : MonoBehaviour
     private void PlayOneShot(Sfx s)
     {
         AudioClip c = SfxFiles.TryGetValue(s, out string file) ? Clip(file) : null;
-        if (c != null) sfx.PlayOneShot(c);
+        if (c != null) (MenuSounds.Contains(s) ? uiSource : sfx).PlayOneShot(c);
     }
 
     // Stops what this source is playing and starts the sound again from the beginning

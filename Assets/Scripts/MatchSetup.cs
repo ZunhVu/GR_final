@@ -37,13 +37,15 @@ public class MatchSetup : MonoBehaviour
     [SerializeField] private InputActionAsset playerActions;
 
     [Header("menu")]
-    [SerializeField] private string menuScene = "CharacterSelect";   // Escape goes back here
+    [SerializeField] private string menuScene = "CharacterSelect";   // Escape goes back here (only when there is no PauseMenu)
 
     public Fighter P1 { get; private set; }
     public Fighter P2 { get; private set; }
 
     private void Awake()
     {
+        if (ReplaySession.IsActive) { BuildReplay(); return; }
+
         CharacterData c1 = MatchSettings.HasPicks ? MatchSettings.p1 : defaultP1;
         CharacterData c2 = MatchSettings.HasPicks ? MatchSettings.p2 : defaultP2;
         GameMode mode = MatchSettings.HasPicks ? MatchSettings.mode : defaultMode;
@@ -85,6 +87,12 @@ public class MatchSetup : MonoBehaviour
         }
         else AssignController(P2, P1, p2Type, 1);
 
+        FinishSetup(c1, c2, mode == GameMode.Training);
+    }
+
+    // Colours, health bars, and the round manager starts the match
+    private void FinishSetup(CharacterData c1, CharacterData c2, bool training)
+    {
         // Mirror match: player 2 gets the alternate colours
         ColorPalette p2Palette = c1 == c2 ? c2.altPalette : null;
         SpriteRecolor recolor = P2.GetComponent<SpriteRecolor>();
@@ -97,9 +105,47 @@ public class MatchSetup : MonoBehaviour
         if (p2HealthBar != null) p2HealthBar.SetTarget(P2.FighterHealth, c2.portrait);
         if (roundManager != null)
         {
-            roundManager.SetTrainingMode(mode == GameMode.Training);   // before the match starts
+            roundManager.SetTrainingMode(training);   // before the match starts
             roundManager.SetFighters(P1, P2);
         }
+    }
+
+    // A replay (picked on the Replays page): the same characters at the same start positions, with the rules the
+    // match was recorded with, and both sides played by ReplayController (the recorded inputs, tick by tick).
+    // ReplayPlayer (on the Canvas) restarts rounds where the recording did and shows the end of the replay.
+    private void BuildReplay()
+    {
+        MatchRecorder.MatchLog log = ReplaySession.Log;
+        CharacterData c1 = ReplaySession.P1, c2 = ReplaySession.P2;
+
+        P1 = Spawn(c1, p1Spawn, true, "P1");
+        P2 = Spawn(c2, p2Spawn, false, "P2");
+        if (P1 == null || P2 == null) return;
+        P1.SetOpponent(P2);
+        P2.SetOpponent(P1);
+
+        Fighter[] both = { P1, P2 };
+        for (int i = 0; i < 2; i++)
+        {
+            MatchRecorder.PlayerInfo info = log.players[i];
+            Vector3 spawn = both[i].transform.position;
+            both[i].SetStart(new Vector2(info.startX, spawn.y), info.startFacingRight);
+            DisableControllers(both[i]);
+            both[i].SetController(new ReplayController(log.inputs, i, roundManager));
+        }
+
+        int tps = Mathf.RoundToInt(1f / Time.fixedDeltaTime);
+        if (log.rules.ticksPerSecond > 0 && log.rules.ticksPerSecond != tps)
+            Debug.LogWarning($"Replay: recorded at {log.rules.ticksPerSecond} ticks per second, the game now runs {tps}: it won't match");
+
+        bool training = log.players[0].controller == "TrainingDummy" || log.players[1].controller == "TrainingDummy";
+        if (roundManager != null)
+        {
+            roundManager.AllowManualRestart = false;
+            roundManager.ApplyRules(log.rules.roundTicks, log.rules.roundsToWin, log.rules.introTicks,
+                                    log.rules.roundOverTicks, log.rules.matchOverTicks);
+        }
+        FinishSetup(c1, c2, training);
     }
 
     private static void DisableControllers(Fighter f)
@@ -180,10 +226,17 @@ public class MatchSetup : MonoBehaviour
         if (b != null) b.enabled = on;
     }
 
+    private PauseMenu pauseMenu;
+    private bool lookedForPauseMenu;
+
+    // Escape leaves for the character select, but only in a scene without a pause menu:
+    // with one, Escape opens the pause menu instead (its Character Select button does this).
     private void Update()
     {
-        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame
-            && Application.CanStreamedLevelBeLoaded(menuScene))
-            SceneManager.LoadScene(menuScene);
+        if (!lookedForPauseMenu) { pauseMenu = FindAnyObjectByType<PauseMenu>(); lookedForPauseMenu = true; }
+        if (pauseMenu != null) return;
+        if (Keyboard.current == null || !Keyboard.current.escapeKey.wasPressedThisFrame) return;
+        if (ReplaySession.IsActive) ReplayPlayer.LeaveToMenu("Menu");   // a replay goes back to the Replays page
+        else if (Application.CanStreamedLevelBeLoaded(menuScene)) SceneManager.LoadScene(menuScene);
     }
 }

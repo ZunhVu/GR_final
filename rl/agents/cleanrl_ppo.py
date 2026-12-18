@@ -144,9 +144,9 @@ class Agent(nn.Module):
         split_masks = torch.split(invalid_action_masks, self.nvec, dim=1)
         return [CategoricalMasked(logits=l, masks=m) for (l, m) in zip(split_logits, split_masks)]
 
-    def get_action_and_value(self, x, action=None, invalid_action_masks=None):
+    def get_action_and_value(self, x, action=None, invalid_action_masks=None):#samples an action, or takes a given one, then return the action, the probability of that action, the entropy and the critic's value
         multi_categoricals = self._dists(x, invalid_action_masks)
-        if action is None:
+        if action is None:#rollout, sample from the policy to decide an action
             action = torch.stack([c.sample() for c in multi_categoricals])
         else:
             action = action.T

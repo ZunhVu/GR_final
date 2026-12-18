@@ -20,9 +20,10 @@ RecordEpisodeStatistics) in gymnasium vector envs; see fightenv/vector.py. Evalu
 Hyperparameters are the fields of Args in agents/cleanrl_ppo.py / agents/cleanrl_dqn.py (CleanRL names) and can be
 changed with --set, e.g. --set learning_rate=1e-4 --set ent_coef=0.01.
 
-Curriculum: 0 idle dummy -> 1 block (counter-attacking) / attack dummy -> 2 random-style CPU -> 3 hard CPUs
-(punisher, fast random CPU, random CPU; --no-hard-stage leaves it out) -> 4 self-play: most rounds against frozen
+Curriculum: 0 idle dummy -> 1 attack dummy -> 2 block (counter-attacking) dummy -> 3 random-style CPU -> 4 hard CPUs
+(punisher, fast random CPU, random CPU; --no-hard-stage leaves it out) -> 5 self-play: most rounds against frozen
 snapshots of the agent itself (agents/selfplay.py), the rest against the scripted opponents.
+(Runs before 18 Dec 2026 had the attack and block dummies in one stage: their stage numbers are one lower from 2 on.)
 An agent never plays another trained agent (PPO vs DQN, or an earlier version), in training or in evaluation:
 evaluations use the scripted opponents only.
 """
@@ -51,6 +52,7 @@ from agents.evaluation import (BASELINES, EVAL_OPPONENTS, evaluate_policy, log_t
                                write_report)
 from agents.selfplay import SelfPlayPool  # noqa: E402
 from fightenv import OPPONENTS  # noqa: E402
+from fightenv.env import STAGE_HARD  # noqa: E402
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -78,21 +80,26 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--knockdown-bonus", type=float, default=0.0)
     p.add_argument("--timeout-draw-reward", type=float, default=-0.5, help="round drawn by time-out (same health)")
     p.add_argument("--double-ko-reward", type=float, default=0.0, help="round drawn by a double K.O.")
+    p.add_argument("--unblocked-hit-penalty", type=float, default=1.5,
+                   help="factor on the damage-taken penalty for unblocked hits, in training and in this run's "
+                        "evaluations (1 = the reward before 17 Dec 2026)")
     p.add_argument("--dummy-counter-chance", type=float, default=0.5,
                    help="block dummy: chance to attack back after blocking an attack")
     p.add_argument("--dummy-counter-follow-up-chance", type=float, default=1.0,
                    help="block dummy: chance to attack back after blocking a follow-up")
     p.add_argument("--random-start", type=float, default=0.5,
                    help="chance a training round starts from random positions (evaluation always uses the spawns)")
-    # curriculum (stages 0-2; the hard stage and self-play follow)
-    p.add_argument("--curriculum-thresholds", default="1.5,0.8,1.0",
-                   help="smoothed reward to leave stage 0, 1, 2 "
-                        "(the third one starts the hard stage, or self-play with --no-hard-stage)")
-    p.add_argument("--curriculum-min-lesson", default="200,500,500", help="episodes per lesson before it can end")
-    p.add_argument("--curriculum-round-seconds", default="30,45,100,100",
-                   help="round length in stage 0, 1, 2 and self-play")
-    # hard stage (curriculum stage 3)
-    p.add_argument("--no-hard-stage", action="store_true", help="no hard-CPU stage: self-play is stage 3 (v2)")
+    # curriculum (stages 0-3: idle dummy, attack dummy, block dummy, random CPU; the hard stage and self-play follow)
+    p.add_argument("--curriculum-thresholds", default="1.5,0.8,0.8,1.0",
+                   help="smoothed reward to leave stage 0, 1, 2, 3 "
+                        "(the fourth one starts the hard stage, or self-play with --no-hard-stage)")
+    p.add_argument("--curriculum-min-lesson", default="200,500,500,500", help="episodes per lesson before it can end")
+    p.add_argument("--curriculum-max-lesson", default="0,0,0,0",
+                   help="episodes after which stage 0, 1, 2, 3 ends even below its threshold (0 = no limit)")
+    p.add_argument("--curriculum-round-seconds", default="30,45,45,100,100",
+                   help="round length in stage 0, 1, 2, 3 and self-play")
+    # hard stage (curriculum stage 4)
+    p.add_argument("--no-hard-stage", action="store_true", help="no hard-CPU stage: self-play is stage 4")
     p.add_argument("--hard-stage-threshold", type=float, default=1.0, help="smoothed reward to leave the hard stage")
     p.add_argument("--hard-stage-min-lesson", type=int, default=500)
     p.add_argument("--hard-stage-max-lesson", type=int, default=1500,
@@ -173,16 +180,20 @@ class TrainingRun:
         self.async_envs = args.async_envs
         self.log_interval = args.log_interval
         floats = lambda s: [float(x) for x in s.split(",") if x]   # noqa: E731
-        thresholds = floats(args.curriculum_thresholds)[:3]
-        min_lesson = [int(x) for x in floats(args.curriculum_min_lesson)][:3]
-        max_lesson = [0, 0, 0]
-        round_seconds = floats(args.curriculum_round_seconds)
-        if not args.no_hard_stage:                 # stage 3: the hard CPUs
+        n = STAGE_HARD                             # scripted stages before the hard stage: idle, attack, block, CPU
+        thresholds = floats(args.curriculum_thresholds)[:n]
+        min_lesson = [int(x) for x in floats(args.curriculum_min_lesson)][:n]
+        max_lesson = [int(x) for x in floats(args.curriculum_max_lesson)][:n]
+        round_seconds = floats(args.curriculum_round_seconds)[:n + 1]
+        if (len(thresholds), len(min_lesson), len(max_lesson), len(round_seconds)) != (n, n, n, n + 1):
+            raise SystemExit(f"--curriculum-thresholds/-min-lesson/-max-lesson need {n} values (stages 0-{n - 1}) "
+                             f"and --curriculum-round-seconds {n + 1} (stages 0-{n - 1} and self-play)")
+        if not args.no_hard_stage:                 # stage 4: the hard CPUs
             thresholds.append(args.hard_stage_threshold)
             min_lesson.append(args.hard_stage_min_lesson)
             max_lesson.append(args.hard_stage_max_lesson)
-            round_seconds.insert(3, args.hard_stage_round_seconds)
-        self_play_stage = len(thresholds)          # 4 (3 without the hard stage)
+            round_seconds.insert(n, args.hard_stage_round_seconds)
+        self_play_stage = len(thresholds)          # 5 (4 without the hard stage)
         if args.no_self_play:
             thresholds, min_lesson, max_lesson = thresholds[:-1], min_lesson[:-1], max_lesson[:-1]
         self.curriculum = Curriculum(thresholds=thresholds, min_lesson_length=min_lesson,
@@ -250,7 +261,7 @@ class TrainingRun:
         cur = self.curriculum
         why = (f"after {cur.max_lesson[cur.stage - 1]} episodes, below the threshold" if cur.forced
                else "threshold reached")
-        hard = not self.args.no_hard_stage and cur.stage == 3
+        hard = not self.args.no_hard_stage and cur.stage == STAGE_HARD
         self.logger.info(f"curriculum: stage {cur.stage - 1} -> {cur.stage} at step {step:,}, {why} "
                          f"(round length {cur.round_seconds[min(cur.stage, len(cur.round_seconds) - 1)]:.0f} s)"
                          + (" - hard CPUs" if hard else "")
@@ -265,7 +276,8 @@ class TrainingRun:
 
     def _eval_kwargs(self) -> Dict[str, Any]:
         keep = ("decision_period", "move_set", "observe_profile", "reset_profile_each_round", "agent_side",
-                "timeout_draw_reward", "double_ko_reward", "dummy_counter_chance", "dummy_counter_follow_up_chance")
+                "timeout_draw_reward", "double_ko_reward", "unblocked_hit_penalty",
+                "dummy_counter_chance", "dummy_counter_follow_up_chance")
         return {k: v for k, v in self.env_kwargs.items() if k in keep}
 
     def maybe_evaluate(self, agent, step: int, force: bool = False) -> None:
@@ -327,6 +339,7 @@ def main(argv=None) -> int:
                       observe_profile=not args.no_profile, agent_side=args.agent_side,
                       knockdown_bonus=args.knockdown_bonus, random_start=args.random_start,
                       timeout_draw_reward=args.timeout_draw_reward, double_ko_reward=args.double_ko_reward,
+                      unblocked_hit_penalty=args.unblocked_hit_penalty,
                       self_play_share=args.self_play_share, self_play_latest_share=args.self_play_latest_share,
                       dummy_counter_chance=args.dummy_counter_chance,
                       dummy_counter_follow_up_chance=args.dummy_counter_follow_up_chance,

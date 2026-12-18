@@ -30,7 +30,12 @@ public class ScriptedCPU : MonoBehaviour, IFighterController
     [SerializeField, Range(0f, 1f)] private float followUpOnBlockChance = 0.15f;
     [Tooltip("Ticks it takes to notice the hit before pressing the follow-up")]
     [SerializeField, Min(0)] private int followUpDelayTicks = 2;
-    [SerializeField] private int seed = 1;   // same seed, same choices, so evaluation runs can be repeated
+    [Tooltip("On: a new seed from the clock every match, so the CPU never plays the same way twice. " +
+             "Off: always Seed, so a test can be repeated exactly")]
+    [SerializeField] private bool randomSeed = true;
+    [SerializeField] private int seed = 1;   // used when randomSeed is off: same seed, same choices
+
+    public int Seed { get; private set; }   // the seed this match uses (saved in the match log)
 
     private System.Random rng;
     private int ticksUntilDecision;
@@ -41,13 +46,19 @@ public class ScriptedCPU : MonoBehaviour, IFighterController
     private int followUpWait = -1;   // -1: no follow-up window seen yet; otherwise ticks left before pressing
     private bool followUpGo;         // decided once per window: use the follow-up this time?
 
-    private void Awake() => rng = new System.Random(seed);
+    private void Awake() => NewRng();
+
+    private void NewRng()
+    {
+        Seed = randomSeed ? RandomSeed.FromClock() : seed;
+        rng = new System.Random(Seed);
+    }
 
     // MatchSetup calls this right after adding the component
     public void Init(BaseFighter opponentFighter)
     {
         opponent = opponentFighter;
-        rng = new System.Random(seed);
+        NewRng();
         ticksUntilDecision = 0;
         pendingAttack = -1;
         crouchPlan = false;

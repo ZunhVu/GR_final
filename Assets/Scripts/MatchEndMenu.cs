@@ -31,7 +31,8 @@ public class MatchEndMenu : MonoBehaviour
 
     private void Update()
     {
-        bool show = roundManager != null && roundManager.WaitingForRetry;
+        // (a replay has its own end menu: ReplayPlayer)
+        bool show = roundManager != null && roundManager.WaitingForRetry && !ReplaySession.IsActive;
         if (show != shown) SetShown(show);
     }
 

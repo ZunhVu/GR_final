@@ -20,6 +20,18 @@
       "port": 6008
     },
     {
+      "name": "tensorboard-v3",
+      "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
+      "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir_spec", "ppo_v3:rl/runs/ppo_v3/tb,dqn_v3:rl/runs/dqn_v3/tb,ppo_v2_tuned:rl/runs/ppo_v2_tuned/tb,dqn_v2_tuned:rl/runs/dqn_v2_tuned/tb,v3_vs_tuned:rl/eval_reports/v3_vs_tuned/tb", "--port", "6010", "--reload_interval", "15"],
+      "port": 6010
+    },
+    {
+      "name": "tensorboard-3m",
+      "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
+      "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir_spec", "ppo_v3_3m:rl/runs/ppo_v3_3m/tb,dqn_v3_3m:rl/runs/dqn_v3_3m/tb,ppo_v3:rl/runs/ppo_v3/tb,dqn_v3:rl/runs/dqn_v3/tb,3m_vs_2m:rl/eval_reports/v3_3m_vs_2m/tb,h2h_3m_vs_2m:rl/eval_reports/h2h_3m_vs_2m/tb", "--port", "6011", "--reload_interval", "15"],
+      "port": 6011
+    },
+    {
       "name": "tensorboard-hpsearch",
       "runtimeExecutable": "D:\\Setup\\anaconda\\miniconda\\envs\\mlagents\\python.exe",
       "runtimeArgs": ["rl/tensorboard_launch.py", "--logdir_spec", "ppo_search:rl/runs/hpsearch_ppo,dqn_search:rl/runs/hpsearch_dqn", "--port", "6009", "--reload_interval", "15"],

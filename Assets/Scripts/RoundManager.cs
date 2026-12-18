@@ -79,6 +79,34 @@ public class RoundManager : MonoBehaviour
     // Training: endless fight against the dummy. Call before the match starts (MatchSetup does).
     public void SetTrainingMode(bool on) => trainingMode = on;
 
+    // ---------- replays (ReplayPlayer) ----------
+
+    // R / Shift + R restarts (testing). Off during a replay: the replay restarts rounds itself where the recording did.
+    public bool AllowManualRestart { get; set; } = true;
+    // True: the fight stops stepping (a replay that reached the end of its recording)
+    public bool Halted { get; set; }
+    // Every tick, before the fighters read their commands. A replay restarts a round here, on the tick the recording did.
+    public event Action BeforeTick;
+
+    // A replay uses the rules the match was recorded with. Call before the match starts (MatchSetup does).
+    public void ApplyRules(int roundTicks, int newRoundsToWin, int introTicks, int roundOverTicks, int matchOverTicks)
+    {
+        float dt = Time.fixedDeltaTime;
+        if (roundTicks > 0) roundTimeSeconds = roundTicks * dt;
+        if (newRoundsToWin > 0) roundsToWin = newRoundsToWin;
+        introDelay = Mathf.Max(0, introTicks) * dt;
+        if (roundOverTicks > 0) roundOverDelay = roundOverTicks * dt;
+        if (matchOverTicks > 0) matchOverDelay = matchOverTicks * dt;
+        autoRestartMatch = false;
+    }
+
+    // Restarts the current round the same way R does (ManualRestart is raised first)
+    public void RestartRound()
+    {
+        ManualRestart?.Invoke(false);
+        StartRound();
+    }
+
     // winner index: 0 = P1, 1 = P2, -1 = draw
     public event Action<int> RoundEnded;
     public event Action<int> MatchEnded;
@@ -121,7 +149,8 @@ public class RoundManager : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (fighters == null) return;
+        if (fighters == null || Halted) return;
+        BeforeTick?.Invoke();
         StepFighters();
         int tickDone = MatchTick;
 
@@ -373,7 +402,8 @@ public class RoundManager : MonoBehaviour
 
     private void Update()
     {
-        // Testing: R restarts the current round, Shift + R restarts the whole match
+        // Testing: R restarts the current round, Shift + R restarts the whole match (not while paused)
+        if (Time.timeScale == 0f || !AllowManualRestart || Halted) return;
         Keyboard k = Keyboard.current;
         if (k != null && k.rKey.wasPressedThisFrame)
         {
