@@ -32,7 +32,7 @@ playable in the game as opponents.
 | Crouching, crouch hurtbox, crouching block, attack heights (mid / low) | Done |
 | Target combo (follow-up), knockdown (fall, lie down, get up) | Done |
 | Match logs (setup + every input + events + stats, enough to replay a match) | Done |
-| Replays (Play → Replays: the saved matches newest first, Watch / Delete / Delete All; pause and continue during a replay) | Scripts done (17 Dec); the page still has to be built in the Menu scene |
+| Replays (Play → Replays: the saved matches newest first, Watch / Delete / Delete All; pause and continue during a replay) | Done (17–18 Dec): the Replays page is built in the Menu scene |
 | Music and sound effects (`SoundManager`, files in `Assets/Resources/Sounds`) | Done (14 Dec) |
 | Pause menu (Escape: freeze, Continue / Character Select / Main Menu, music and effects volume) | Done (17 Dec) |
 | RL agents: PPO and DQN (CleanRL) on a gymnasium env, curriculum, self-play, evaluation, TensorBoard (`rl/`) | Done |
@@ -201,6 +201,12 @@ The current state is shown in the top-left corner.
 | **2** | **Attack** | Stands still and attacks again as soon as it can | Testing counter hits, trades and punishes |
 | **3** | **Block** | **Only blocks**: guards in place (no walking back) and crouches against lows, so every attack is blocked. It never attacks back | Practising against a blocking opponent: blockstun, chip damage, pushback, frame advantage on block |
 
+**Frame meter** (Training mode, **F1** shows / hides it; `FrameMeter`): two rows of cells, P1 on top and P2 below,
+one cell per tick, coloured by what each fighter did: startup (green), active (red), recovery (blue), hitstun
+(yellow), blockstun (purple), knockdown (brown), free (grey). It runs while either fighter is busy and then stays on
+screen. Next to each row is that player's **frame advantage** after the exchange (+ = could act that many ticks
+earlier than the other), e.g. a stab is **-3 on block** and **+2 on hit**.
+
 ### CPU (`ScriptedCPU`)
 The rule-based AI and the baseline for the RL agent. Every 8 ticks it decides: block if a nearby attack is in startup
 or active (50%, crouching against lows), otherwise attack if one reaches (60%), step back or wait, otherwise walk in.
@@ -261,7 +267,7 @@ Controllers (IFighterController → FighterCommand { moveX, attack, crouch, guar
 4. apply hits    ReceiveHit for every recorded hit (damage, stun, block, counter, push)
 5. Move          stun countdown, facing, walking, pushback, wall clamp (the new position is only planned)
 6. bodies        overlapping fighters are pushed apart (the faster one wins)
-7. CommitMove    the planned positions are applied
+7. CommitMove    the planned positions are applied (assigned exactly, not through the physics engine)
 ```
 
 This keeps the simulation **fair** (trades work, update order doesn't matter) and **deterministic**,
@@ -323,7 +329,7 @@ In short:
 - **Opponents:** a curriculum from the idle dummy, through the attack dummy and then the block dummy (one stage
   each), the random-style CPU and the hard CPUs (a punishing CPU and a faster random CPU), to **self-play** against
   earlier copies of itself (70% of rounds: half the newest copy, half a random older one; the rest are the scripted
-  opponents). Agents never fight other agents: PPO and DQN never train or evaluate against each other.
+  opponents). Agents never train against other agents: PPO and DQN only meet in the separate head-to-head evaluation (`rl/head_to_head.py`).
 - The 1.5× penalty and the separate dummy stages date from 18 Dec 2026; the agents in the game were trained with
   both. The earlier agents had both dummies in one stage and hits blocked or not costing the same.
 - **Settings:** CleanRL's algorithms with settings tuned for this game by a random hyperparameter search
@@ -356,6 +362,6 @@ checks that Unity's outputs equal PyTorch's.
 
 ## Known limitations
 
-- The per-hit Console messages (`GameLog`) are always on; set `GameLog.Enabled = false` to silence them (nothing switches them off since training moved to Python).
+- The per-hit Console messages (`GameLog`) are off by default; set `GameLog.Enabled = true` in `GameLog.cs` to see them while testing.
 - **The MatchRecorder writes a file for every match**, including the headless play tests (`NeuralOpponentChecks`), so `MatchLogs/` grows; `rl/tests/parity.py` replays all of them.
 - Sprite atlases with **Tight** packing can't be recoloured (SpriteRecolor warns and leaves those frames unchanged).

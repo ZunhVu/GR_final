@@ -1,0 +1,533 @@
+% ============================================================
+% Chapter 5. Development and evaluation
+% Only references its own sections, tables and equations.
+% Still to write (marked TODO): Achievement, the play tests in Results, Testing and Deployment.
+% ============================================================
+\chapter{Development and evaluation}
+\label{chap:development}
+
+The previous chapter defined the game: its rules, its character and attacks, its modes and its interface. This chapter explains how that game was built and how the opponents were trained to play it, and then evaluates the result. Section~\ref{sec:tech-overview} gives a technical overview of the system, Section~\ref{sec:architecture} presents the architecture of the game and Section~\ref{sec:detailed-design} its detailed design. Section~\ref{sec:implementation} describes the implementation, including the Python simulator, the formulation of the learning problem and the training of the agents. Section~\ref{sec:results} presents the evaluation results, Section~\ref{sec:testing} the testing and Section~\ref{sec:deployment} the deployment of the game.
+
+% ============================================================
+\section{Technical overview}
+\label{sec:tech-overview}
+
+The system consists of two parts that exchange data in both directions. The first part is the game, built with the Unity engine and written in C\#, which players run on their computers. The second part is a training pipeline written in Python, which contains a simulator of the game logic, a reinforcement learning environment and the training and evaluation scripts. Match logs recorded by the game flow from the game to the pipeline, where they are used to verify that the simulator reproduces the game exactly. Trained networks flow from the pipeline back to the game as ONNX files, where they control a fighter in the same way as a player. Figure~\ref{fig:system-overview} summarizes this organization.
+
+\begin{figure}[htbp]
+\centering
+% \includegraphics[width=0.9\textwidth]{Figure/system_overview.png}
+\fbox{\parbox[c][5cm][c]{0.9\textwidth}{\centering System overview: Unity game (engine, controllers, match recorder, agents) $\leftrightarrow$ Python pipeline (simulator, environment, PPO / DQN training, evaluation); match logs from the game to the pipeline, ONNX models from the pipeline to the game (to be drawn)}}
+\caption{Overview of the system}
+\label{fig:system-overview}
+\end{figure}
+
+% ============================================================
+\section{Architecture design}
+\label{sec:architecture}
+
+\subsection{Software architecture selection}
+\label{sec:arch-selection}
+
+The architecture of the game follows the component model of the Unity engine, in which behaviour is attached to scene objects as scripts and data is stored in assets. Two choices were made on top of this model to meet the requirements of determinism and fairness. The first is a fixed-step simulation that is separate from rendering: the game logic advances in ticks of 1/60 s, independent of the frame rate, and the graphics only display its state. The second is a strict separation between deciding and acting.
+
+Every source of control, whether the keyboard, the scripted CPU, the training dummy or a trained agent, is a controller that only produces a command each tick: a horizontal direction, whether to attack, whether to crouch and whether to request the follow-up. The fighter itself decides whether the command is allowed, so a player and an agent are subject to exactly the same rules and timing. The characters and their attacks are defined as data assets that hold the frame data, hitboxes, damage and stun of each move, which allows the numbers to be changed without modifying the engine.
+
+\subsection{Overall design}
+\label{sec:overall-design}
+
+Its logic does not depend on the rendering frame rate: it advances in fixed ticks of 1/60 s, and a single manager steps both fighters in each tick. Within a tick, every phase is completed for both fighters before the next phase starts, in the following order: each fighter reads its command; attacks start, advance or end; active hitboxes that overlap a hurtbox are collected; all collected hits are applied; each fighter plans its movement; overlapping bodies are pushed apart; and the planned positions are committed. Because hits are collected before any of them is applied, the order in which the fighters are processed does not matter, and two attacks that connect on the same tick both land. All positions and collisions are computed by the game's own code from rectangles rather than by the physics engine, so the same sequence of inputs always produces the same match.
+
+Figure~\ref{fig:architecture} shows the main parts of the game. A setup component creates the two fighters from the chosen characters and assigns their controllers; a round manager steps both fighters every tick, applies the hits, counts down the timer and decides the rounds and the match; and the user interface, the sound and the match recorder observe the round manager without changing the fight.
+
+\begin{figure}[htbp]
+\centering
+% \includegraphics[width=0.9\textwidth]{Figure/architecture.png}
+\fbox{\parbox[c][5cm][c]{0.9\textwidth}{\centering Game architecture: MatchSetup $\rightarrow$ RoundManager $\rightarrow$ Fighter (BaseFighter) $\leftarrow$ controllers (PlayerController, ScriptedCPU, TrainingDummy, NeuralOpponent); observers: HUD, SoundManager, MatchRecorder (to be drawn)}}
+\caption{Overall architecture of the game}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Detailed package design}
+\label{sec:package-design}
+
+Table~\ref{tab:scripts} lists the main groups of scripts in the game and their responsibilities.
+
+\begin{table}[htbp]
+\centering
+\caption{Main scripts of the game}
+\label{tab:scripts}
+\small
+\begin{tabular}{|p{2.6cm}|p{4.4cm}|p{6.0cm}|}
+\hline
+\textbf{Group} & \textbf{Scripts} & \textbf{Responsibility} \\
+\hline
+Data & CharacterData, AttackData, CharacterRoster & Characters and attacks as assets: frame data, hitboxes, damage, stun \\
+\hline
+Fighter & BaseFighter, Fighter, FighterAnimator, Health & Hit rules, stun, pushback and walls; reading commands, walking and attacking; animation; health \\
+\hline
+Control & IFighterController, PlayerController, ScriptedCPU, TrainingDummy, NeuralOpponent & Producing a command every tick from the keyboard, the rules of the CPU, the dummy or a trained network \\
+\hline
+Match & MatchSetup, RoundManager, MatchSettings & Creating the fighters, stepping the ticks, rounds and match \\
+\hline
+Agents & FighterObservations, OpponentProfile & Building the 47 observations of a trained agent \\
+\hline
+Recording & MatchRecorder, ReplayPlayer, ReplaySession & Writing match logs and playing them back \\
+\hline
+Interface & MainMenu, CharacterSelectMenu, PauseMenu, ControlsMenu, ReplayMenu, MatchEndMenu, HealthBar, RoundHUD, FrameMeter & Menus, fight display and frame meter \\
+\hline
+Sound & SoundManager & Music and sound effects driven by the events of the fight \\
+\hline
+\end{tabular}
+\end{table}
+
+% ============================================================
+\section{Detailed design}
+\label{sec:detailed-design}
+
+\subsection{Data design}
+\label{sec:data-design}
+
+Each character is stored as a data asset that holds its health, walking speeds, hurtboxes, the lists of standing and crouching attacks, its follow-up and the durations of its knockdown. Each attack holds its height, its startup, active and recovery ticks, its hitbox and the extra hurtbox of the extended arm, the distance it slides forward, its damage and chip damage, the hitstun and blockstun it causes, its pushback, whether it can be followed up or knocks down, and the multipliers applied on a counter hit or a punish. Changing these numbers changes the game without modifying the code, and the Python simulator reads the same asset files.
+
+\subsection{Match logs}
+\label{sec:match-logs}
+
+A match recorder writes a log of every match: the setup, the commands of both sides on every tick at which they change, the hits and blocks with their results, and the result of each round. Since the engine is deterministic, this log is enough to replay the match exactly, which the game uses for its replay feature and which serves to verify the simulator described next.
+
+% ============================================================
+\section{Implementation}
+\label{sec:implementation}
+
+\subsection{Libraries and tools}
+\label{sec:libraries}
+
+Table~\ref{tab:libraries} lists the main libraries and tools used to build the system.
+
+\begin{table}[htbp]
+\centering
+\caption{Libraries and tools}
+\label{tab:libraries}
+\small
+\begin{tabular}{|p{4.2cm}|p{8.8cm}|}
+\hline
+\textbf{Library or tool} & \textbf{Use} \\
+\hline
+Unity 6 (6000.6), C\# & Game engine and game code \\
+\hline
+Unity Input System & Keyboard and gamepad input, key rebinding \\
+\hline
+Unity Inference Engine & Running the trained ONNX networks inside the game \\
+\hline
+Python & Simulator, environment, training and evaluation \\
+\hline
+PyTorch & Neural networks and training \\
+\hline
+Gymnasium & Standard interface of the learning environment \\
+\hline
+CleanRL & Reference implementations of PPO and DQN \\
+\hline
+ONNX & Exchange format for the trained networks \\
+\hline
+TensorBoard & Monitoring the training \\
+\hline
+Aseprite & Pixel art and animations \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Python simulator and its verification}
+\label{sec:simulator}
+
+Training requires millions of decisions, which the game running in real time cannot provide. The game logic was therefore reimplemented in Python as a separate simulator that follows the same tick phases, rules and data as the Unity engine but runs without graphics and much faster than real time. It reads the character data directly from the Unity asset files, so a change made in the game is also used in training. A simulator is only useful if it is the same game, so it was verified against the game by replaying the recorded matches: each log is fed to the simulator, and every hit and block (its tick, attacker, move, result and damage) and every round result (end tick, winner, health and positions) is compared with what Unity recorded.
+
+This verification revealed differences far smaller than a gameplay change. In rare cases, an attack at exactly its maximum reach hit in one implementation and missed in the other, because the positions differed by one step of 32-bit floating-point precision. Tracing the positions in Unity on every tick showed three causes. The fighters were moved through the physics engine, which stores the position of the body's centre of mass and could return a slightly rounded position; the width of the body was taken from collision bounds recomputed by the physics engine; and the simulator did not round intermediate results at the same points as Unity's C\# runtime. After the engine was changed to keep exact positions in its own code and the simulator was made to round exactly as the runtime does, the two implementations produced identical positions on every tick of the traced matches, and every recorded match is reproduced exactly. The details of this problem and its solution are presented in the next chapter.
+
+\subsection{Formulation of the learning problem}
+\label{sec:mdp}
+
+The simulator is wrapped as an environment of the Gymnasium library \cite{towers2024gymnasium}, which defines the learning problem as an MDP from the point of view of one fighter, the agent, against an opponent that is part of the environment.
+
+\subsubsection{Episodes and decisions}
+
+In training, an episode is one round; in evaluation, it is a whole match. The agent makes one decision every 4 ticks, that is 15 decisions per second, and the chosen command is held during those ticks. A request to attack is held until the attack actually starts. Deciding every 4 ticks shortens the episodes by a factor of four, which makes rewards easier to assign to the decisions that caused them, while still allowing reactions faster than those of most human players.
+
+\subsubsection{Actions}
+
+The action consists of three independent choices, listed in Table~\ref{tab:actions}, which give $3 \times 2 \times 3 = 18$ combinations. Blocking is not a separate action: as for a player, it results from moving away from the opponent while being attacked, and crouching at the same time blocks low. The follow-up is only available for 8 ticks after an attack connects, so it is masked at all other times. PPO uses the three choices directly, with this mask applied to its third choice. DQN needs a single discrete action, so it chooses among the 18 combinations, encoded as $a = 6 \cdot \textit{move} + 3 \cdot \textit{crouch} + \textit{attack}$; an unavailable follow-up chosen by DQN is played as no attack.
+
+\begin{table}[htbp]
+\centering
+\caption{Action space of the agent}
+\label{tab:actions}
+\small
+\begin{tabular}{|p{2.2cm}|p{10.8cm}|}
+\hline
+\textbf{Choice} & \textbf{Options} \\
+\hline
+Move & Stay, forward, back (back while attacked blocks) \\
+\hline
+Crouch & No, yes (crouch and attack gives the low stab; crouch and back blocks low) \\
+\hline
+Attack & None, attack (stab, or low stab when crouching), follow-up (shield bash, only when available) \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsubsection{Observations}
+
+The agent observes the 47 values listed in Table~\ref{tab:observations}, each scaled to the interval $[-1, 1]$. They are expressed from the agent's side, so that the same network can play on either side of the screen: positive directions always point toward the opponent. The observation contains only information that a player can see on the screen, such as positions, health and the animation each fighter is in, together with a short profile of the opponent.
+
+\begin{table}[htbp]
+\centering
+\caption{Observations of the agent (47 values)}
+\label{tab:observations}
+\small
+\begin{tabular}{|c|p{3.0cm}|p{9.0cm}|}
+\hline
+\textbf{Count} & \textbf{Group} & \textbf{Values} \\
+\hline
+3 & Time and health & Round time left, own health, opponent's health \\
+\hline
+5 & Space & Distance, room behind each fighter, whether the stab and the low stab can reach \\
+\hline
+$14 \times 2$ & Each fighter & Can act, crouching, in hitstun, in blockstun, knocked down, stun time left, attack phase (startup, active, recovery), current attack, recovery time left, walking direction relative to the opponent \\
+\hline
+4 & Follow-up & Own follow-up available, available after a block, its time left, opponent's follow-up available \\
+\hline
+7 & Opponent profile & Opponent's block rate, share of crouching blocks, attack rate, share of low attacks, follow-up rate after a blocked attack, rate of attacking right after blockstun, rate of missed attacks \\
+\hline
+\end{tabular}
+\end{table}
+
+The opponent profile summarizes how the current opponent has played in this round. Each of its seven rates is an exponential moving average that starts at 0.5 and is updated by every relevant event, such as each attack that reaches the opponent for the block rate. It gives the agent a short-term memory of the opponent's habits, for example whether the opponent tends to attack immediately after blocking, without the need for a recurrent network.
+
+\subsubsection{Rewards}
+
+The reward function is summarized in Table~\ref{tab:rewards}. Damage is rewarded as it happens, in proportion to the opponent's maximum health, and the result of the round is rewarded at its end. Damage taken from a hit that was not blocked is penalized at 1.5 times its value, so that avoiding a hit is worth more than trading one. Blocking is never rewarded by itself, so the agent cannot gain reward by waiting to be attacked. A draw on time is penalized, which makes waiting out the clock worse than trying to win, while a double knockout is neutral. The damage of a whole round adds up to at most one, the value of a win, so a perfect round is worth two.
+
+\begin{table}[htbp]
+\centering
+\caption{Reward function}
+\label{tab:rewards}
+\small
+\begin{tabular}{|p{7.0cm}|p{5.5cm}|}
+\hline
+\textbf{Event} & \textbf{Reward} \\
+\hline
+Damage dealt & $+$ damage / maximum health \\
+\hline
+Damage taken while blocking (chip damage) & $-$ damage / maximum health \\
+\hline
+Damage taken from a hit not blocked & $-1.5 \times$ damage / maximum health \\
+\hline
+Round won / lost & $+1$ / $-1$ \\
+\hline
+Draw on time (equal health) & $-0.5$ \\
+\hline
+Draw by double knockout & $0$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Training process}
+\label{sec:training}
+
+\subsubsection{Opponents and curriculum}
+
+The agents learn against the opponents listed in Table~\ref{tab:opponents}. Besides the opponents available in the game, two harder scripted opponents exist only in the simulator: a punishing CPU that blocks attacks that will reach it and punishes missed and unsafe attacks after a short reaction delay, and a faster version of the random-style CPU.
+
+\begin{table}[htbp]
+\centering
+\caption{Opponents used in training and evaluation}
+\label{tab:opponents}
+\small
+\begin{tabular}{|p{3.4cm}|p{9.6cm}|}
+\hline
+\textbf{Opponent} & \textbf{Behaviour} \\
+\hline
+Idle dummy & Stands still \\
+\hline
+Attack dummy & Attacks continuously, followed by the follow-up \\
+\hline
+Block dummy & Blocks everything, then attacks back after half of the blocked attacks and after every blocked follow-up (the dummy of the game only blocks) \\
+\hline
+Scripted CPU & The game's rule-based CPU \\
+\hline
+Random-style CPU & The scripted CPU with a new random style every round \\
+\hline
+Fast random CPU & The random styles, deciding and reacting two to three times faster \\
+\hline
+Punishing CPU & Blocks what will reach, punishes missed and unsafe attacks \\
+\hline
+Random & Random valid actions \\
+\hline
+Self-play & A past copy of the agent \\
+\hline
+\end{tabular}
+\end{table}
+
+Training follows the six-stage curriculum in Table~\ref{tab:curriculum}. The agent moves to the next stage when its mean return over the last 100 rounds reaches the threshold of the current stage, after a minimum number of rounds in it. The hard stage also ends after 1,500 rounds, so that an opponent the agent cannot yet beat does not stall training. In the second to fifth stages, 10\% of the rounds replay an earlier stage so that the agent does not forget it. Half of the training rounds start from random positions, because from the normal starting positions an untrained agent would rarely reach the idle dummy and would receive no reward at all.
+
+\begin{table}[htbp]
+\centering
+\caption{Training curriculum}
+\label{tab:curriculum}
+\small
+\begin{tabular}{|c|p{5.4cm}|c|c|c|}
+\hline
+\textbf{Stage} & \textbf{Opponent} & \textbf{Round length} & \textbf{Threshold} & \textbf{Min. rounds} \\
+\hline
+0 & Idle dummy & 30 s & 1.5 & 200 \\
+\hline
+1 & Attack dummy & 45 s & 0.8 & 500 \\
+\hline
+2 & Block dummy & 45 s & 0.8 & 500 \\
+\hline
+3 & Random-style CPU & 100 s & 1.0 & 500 \\
+\hline
+4 & Hard CPUs: 40\% punishing, 40\% fast random, 20\% random-style & 100 s & 1.0 & 500 \\
+\hline
+5 & Self-play (final stage) & 100 s & -- & -- \\
+\hline
+\end{tabular}
+\end{table}
+
+In the self-play stage, a frozen copy of the agent's network joins a pool when the stage starts and then every 50,000 steps, and the pool keeps the ten newest copies. In 70\% of the rounds the opponent is taken from the pool, half of the time the newest copy and otherwise a random older one, which keeps the agent from only learning to beat its latest version. The remaining 30\% of the rounds are played against the scripted opponents, so that the agent keeps the skills learned earlier. A copy plays like the agent, with its own observations and opponent profile, but it does not learn; PPO copies sample their policy, and DQN copies take their best action with a 5\% chance of a random one. The agents never train against each other: PPO and DQN only meet in a separate evaluation.
+
+\subsubsection{Algorithms and settings}
+
+Both algorithms are based on the single-file implementations of the CleanRL library \cite{huang2022cleanrl}, with the algorithm code unchanged and only the environment, the action masking and the curriculum added. PPO uses separate actor and critic networks with two hidden layers of 512 units and $\tanh$ activations, and DQN a network with hidden layers of 120 and 84 units and ReLU activations. Their settings, given in Table~\ref{tab:hyperparameters}, were chosen by a random search. Each trial trained an agent for the first 750,000 steps of a full run with the full curriculum and was scored by its mean return per match against the eight scripted opponents; ten settings were tried for PPO and fourteen for DQN, the first of them being the previous default settings. Both agents were then trained for 3 million steps each on a single personal computer.
+
+\begin{table}[htbp]
+\centering
+\caption{Settings of the two algorithms after the random search}
+\label{tab:hyperparameters}
+\small
+\begin{tabular}{|p{4.6cm}|p{4.0cm}|p{4.0cm}|}
+\hline
+\textbf{Setting} & \textbf{PPO} & \textbf{DQN} \\
+\hline
+Network & 2 $\times$ 512, tanh & 120--84, ReLU \\
+\hline
+Learning rate & $6.73 \times 10^{-4}$, annealed & $5.11 \times 10^{-5}$ \\
+\hline
+Discount factor $\gamma$ & 0.98 & 0.99 \\
+\hline
+Experience per update & 8 environments $\times$ 640 steps & Buffer of 100,000, batch of 256 \\
+\hline
+Update & 4 epochs, 20 minibatches & Every 8 steps; target network every 500 steps \\
+\hline
+Other & GAE $\lambda = 0.9$, clip $\epsilon = 0.3$, entropy $6.48 \times 10^{-3}$ & $\varepsilon$ from 1 to 0.1 over the first 28.9\% of training \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsubsection{Deployment in the game}
+
+After training, each network is exported to the ONNX format and loaded in the game by the Unity Inference Engine. In the game, the agent is a controller like any other. Every 4 ticks it builds the same 47 observations, computed by C\# code that mirrors the simulator, runs one forward pass of the network and turns the output into a command. The PPO agent samples each of its three choices from the probabilities given by the actor, with the follow-up masked when unavailable, and the DQN agent takes the combination with the highest value. To confirm that the agents behave in the game as they did in training, the outputs of the networks in Unity were compared with those of the original PyTorch models on the same observations.
+
+
+\subsection{Achievement}
+\label{sec:achievement}
+
+% TODO: compare what was built with the requirements FR1-FR11 and NFR1-NFR8 of the survey chapter
+% (all eleven functional requirements are implemented), and give the size of the project (scripts, lines of code, models).
+
+% ============================================================
+\section{Results}
+\label{sec:results}
+
+This section evaluates the two agents placed in the game, PPO and DQN, each trained for 3 million steps with the settings and curriculum described in Section~\ref{sec:implementation}. Section~\ref{sec:res-search} reports the hyperparameter search, Section~\ref{sec:res-training} the progress of training, Section~\ref{sec:res-scripted} the results against the scripted opponents, Section~\ref{sec:res-h2h} the matches between the two agents and Section~\ref{sec:res-style} the way each agent plays. All evaluations use full matches, first to two rounds of 100 seconds, started from the normal positions. Confidence intervals on win rates are 95\% Wilson intervals. Each algorithm was trained once, with the same random seed as the hyperparameter search, so the results describe these two agents rather than the average behaviour of each algorithm.
+
+% ------------------------------------------------------------
+\subsection{Hyperparameter search}
+\label{sec:res-search}
+
+Figure~\ref{fig:hpsearch} shows the objective of every trial of the random search, the mean return per match against the eight scripted opponents after 750,000 training steps. The two algorithms reacted very differently to their settings. All ten PPO trials reached a mean return between +2.90 and +3.72 and won nearly every match, so PPO was robust to its settings; the chosen trial improved on the previous defaults, which scored +3.39, by about 0.3. The fourteen DQN trials ranged from $-2.50$ to +2.87, and only five of them reached a return above +1. The chosen DQN settings doubled the return of the previous defaults (+1.42). The good DQN trials train less often, every 8 steps with batches of 256, and explore for longer or keep a higher final exploration rate, while every trial that trained every 2 steps scored below zero. This suggests that DQN is unstable in this environment when it learns too often from its replay buffer.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{Figure/4_hpsearch.png}
+\caption{Objective of every trial of the hyperparameter search (mean return per match against the eight scripted opponents after 750,000 steps); the chosen trial is highlighted}
+\label{fig:hpsearch}
+\end{figure}
+
+% ------------------------------------------------------------
+\subsection{Training progress}
+\label{sec:res-training}
+
+Training took 101 minutes for PPO and 95 minutes for DQN on a single personal computer. Both agents passed every stage of the curriculum on its threshold, without reaching the round limit of the hard stage. Table~\ref{tab:curriculum-progress} gives the step at which each stage was reached. PPO progressed much faster: it reached self-play after 420,000 steps and spent 86\% of its training there, while DQN needed 914,000 steps and spent 70\% of its training in self-play. The largest difference lies in the attack dummy stage, which took DQN about 450,000 steps compared with 80,000 for PPO.
+
+\begin{table}[htbp]
+\centering
+\caption{Training step at which each curriculum stage was reached}
+\label{tab:curriculum-progress}
+\small
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{Agent} & \textbf{1: attack dummy} & \textbf{2: block dummy} & \textbf{3: random CPU} & \textbf{4: hard CPUs} & \textbf{5: self-play} & \textbf{Share in self-play} \\
+\hline
+PPO & 86k & 166k & 238k & 310k & 420k & 86\% \\
+\hline
+DQN & 122k & 570k & 721k & 804k & 914k & 70\% \\
+\hline
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:training-return} shows the return per episode during training. The return rises in each early stage and drops when the agent moves to a harder opponent, as expected. In self-play it settles at a lower level, around +1 for PPO and slightly below zero for DQN. This decline does not mean that the agents became weaker: in self-play, 70\% of the rounds are played against copies of the agent itself, which improve with it, so the training return no longer measures skill. The progress of the agents was therefore measured by regular evaluations against fixed opponents, shown in Figure~\ref{fig:eval-win-rate}. PPO won every evaluation match from 500,000 steps onward. DQN reached the same level from 1.25 million steps, with temporary drops at 2 million steps, caused by matches lost against the attack dummy, and at the end of training, caused by matches lost against the block dummy.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{Figure/2_training_return.png}
+\caption{Return per episode during training, with the curriculum stages}
+\label{fig:training-return}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.75\textwidth]{Figure/1_eval_win_rate.png}
+\caption{Match win rate against the scripted opponents in the evaluations made every 250,000 steps during training}
+\label{fig:eval-win-rate}
+\end{figure}
+
+% ------------------------------------------------------------
+\subsection{Against the scripted opponents}
+\label{sec:res-scripted}
+
+After training, each agent played 20 matches against each of the eight scripted opponents. Two baselines played the same matches: an agent choosing random valid actions and the scripted CPU of the game. Table~\ref{tab:res-scripted} reports the match win rate and the damage taken per round against each opponent.
+
+\begin{table}[htbp]
+\centering
+\caption{Match win rate and damage taken per round against the scripted opponents (20 matches per opponent)}
+\label{tab:res-scripted}
+\small
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+ & \multicolumn{2}{c|}{\textbf{PPO}} & \multicolumn{2}{c|}{\textbf{DQN}} & \textbf{Scripted CPU} & \textbf{Random} \\
+\hline
+\textbf{Opponent} & \textbf{Win} & \textbf{Damage taken} & \textbf{Win} & \textbf{Damage taken} & \textbf{Win} & \textbf{Win} \\
+\hline
+Idle dummy & 100\% & 0.0 & 100\% & 0.0 & 100\% & 10\% \\
+\hline
+Block dummy & 100\% & 8.0 & 60\% & 54.4 & 0\% & 10\% \\
+\hline
+Attack dummy & 100\% & 0.6 & 100\% & 12.0 & 30\% & 15\% \\
+\hline
+Scripted CPU & 100\% & 16.3 & 100\% & 3.3 & 45\% & 55\% \\
+\hline
+Random-style CPU & 100\% & 5.6 & 100\% & 3.9 & 65\% & 80\% \\
+\hline
+Fast random CPU & 100\% & 11.9 & 100\% & 11.5 & 20\% & 50\% \\
+\hline
+Punishing CPU & 100\% & 12.6 & 100\% & 5.8 & 10\% & 0\% \\
+\hline
+Random & 100\% & 11.0 & 100\% & 3.1 & 70\% & 35\% \\
+\hline
+\textbf{Mean} & \textbf{100\%} & \textbf{8.2} & \textbf{95\%} & \textbf{11.7} & \textbf{42\%} & \textbf{32\%} \\
+\hline
+\end{tabular}
+\end{table}
+
+Both agents clearly outperform the baselines. PPO won all 160 matches, and DQN won all its matches except against the block dummy. The scripted CPU, by comparison, won 42\% of its matches and lost every match against the block dummy, which shows that the opponents of the evaluation are not trivial. Every win of both agents against an opponent other than the block dummy was by knockout, in rounds of about 8 to 21 seconds.
+
+Against the remaining opponents, DQN took less damage than PPO in most matchups, for example 3.3 against 16.3 per round against the scripted CPU and 5.8 against 12.6 against the punishing CPU, because it blocks far more often. Its weakness is the block dummy, which blocks every attack and attacks back after half of the blocked ones. DQN won 60\% of these matches, with an average round length of 88 seconds, and a second, independent evaluation of 20 matches gave 45\%. The checkpoint of the same run at 2 million steps beat the block dummy in every match but lost every match against the attack dummy. DQN's weakness therefore moved from one rarely seen opponent to another during self-play, in which each of the two dummies appears in only about 4.5\% of the rounds. Figure~\ref{fig:final-eval} summarizes the damage taken, the blocks and the round length against each opponent.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{Figure/3_final_eval_style.png}
+\caption{Damage taken, blocks and round length of the final agents against each scripted opponent}
+\label{fig:final-eval}
+\end{figure}
+
+% ------------------------------------------------------------
+\subsection{PPO against DQN}
+\label{sec:res-h2h}
+
+Since both agents beat the scripted opponents, the scripted opponents cannot rank them, so the two agents played 200 matches against each other, each one on each side of the screen for half of the matches. As in the game, the PPO agent sampled its actions from its policy and the DQN agent took its best action, and all 200 matches were different. Table~\ref{tab:res-h2h} gives the results. DQN won 68\% of the matches, with a 95\% confidence interval of 61--74\%, and no match ended in a draw. The result is nearly the same on both sides of the screen, so it is not caused by the starting side.
+
+\begin{table}[htbp]
+\centering
+\caption{Results of 200 matches between the PPO and the DQN agents}
+\label{tab:res-h2h}
+\small
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+\textbf{Matches} & \textbf{Number} & \textbf{PPO wins (95\% CI)} & \textbf{DQN wins (95\% CI)} & \textbf{Draws} \\
+\hline
+All & 200 & 32\% (26--39\%) & 68\% (61--74\%) & 0\% \\
+\hline
+PPO on the left & 100 & 34\% (25--44\%) & 66\% (56--75\%) & 0\% \\
+\hline
+PPO on the right & 100 & 31\% (23--41\%) & 69\% (59--77\%) & 0\% \\
+\hline
+\end{tabular}
+\end{table}
+
+The 3 million-step agents were also compared with the 2 million-step agents of earlier runs that used the same settings, in 400 matches for each algorithm. The longer training made both agents stronger: the 3 million-step PPO agent won 66\% of the matches (61--70\%) and the DQN agent 80\% (76--83\%). For DQN, longer self-play therefore produced a stronger opponent against other agents, even though it weakened its result against the block dummy.
+
+% ------------------------------------------------------------
+\subsection{Play style}
+\label{sec:res-style}
+
+Although both agents defeat the same opponents, they play in different ways, as summarized in Table~\ref{tab:res-style}. PPO is an aggressive agent. It attacks about 28 times per round, half of its attacks miss, and it blocks only about a quarter of the attacks that reach it; its defence consists mainly of attacking first. DQN attacks less often, misses far less and blocks three quarters of the attacks that reach it, which makes its rounds about twice as long. Both agents favour the low stab, which a standing block cannot stop, and both continue with the follow-up after nearly every hit, which is the guaranteed combo of the game. Neither agent uses the follow-up after a blocked attack, where it is unsafe.
+
+\begin{table}[htbp]
+\centering
+\caption{Play style of the agents (mean over the eight scripted opponents)}
+\label{tab:res-style}
+\small
+\begin{tabular}{|p{7.4cm}|c|c|}
+\hline
+\textbf{Measure} & \textbf{PPO} & \textbf{DQN} \\
+\hline
+Attacks per round & 28.0 & 18.6 \\
+\hline
+Attacks that miss & 51\% & 10\% \\
+\hline
+Attacks reaching the agent that it blocks & 25\% & 75\% \\
+\hline
+Share of low attacks & 73\% & 61\% \\
+\hline
+Follow-up after a hit & 95\% & 96\% \\
+\hline
+Follow-up after a blocked attack & 0\% & 0.6\% \\
+\hline
+Round length & 9.2 s & 19.7 s \\
+\hline
+\end{tabular}
+\end{table}
+
+The same difference appears in the matches between the two agents, illustrated in Figure~\ref{fig:h2h}. PPO attacked about twice as often as DQN, 32 against 16 times per round, but blocked almost never, 0.1 times per round against 9.3 for DQN, and missed 37\% of its attacks against 20\%. Both landed a similar number of counter hits, about 8.5 per round, and dealt a similar amount of damage, so the matches were close in damage, but DQN knocked PPO down more often, 3.2 against 2.5 times per round, and won the majority of the rounds. Being able to block, rather than only trading hits, is what separates the two agents.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{Figure/5_head_to_head.png}
+\caption{Play style of the two agents in their 200 matches against each other}
+\label{fig:h2h}
+\end{figure}
+
+% ------------------------------------------------------------
+\subsection{Human play tests}
+\label{sec:res-playtests}
+
+% TODO: after the play tests: number of players, their experience, matches played against the scripted CPU,
+% PPO and DQN, win rates of the players against each, and the questionnaire answers (difficulty, fun, human-likeness).
+
+% ------------------------------------------------------------
+\subsection{Discussion}
+\label{sec:res-discussion}
+
+The results show that both algorithms can learn, on the rules of this game, an opponent far stronger than the scripted CPU: both agents defeat every scripted opponent, including the punishing CPU that the scripted CPU loses to in 90\% of its matches. PPO learned faster and more reliably: it was robust to its settings, passed the curriculum in less than half the steps and kept a perfect record against the scripted opponents throughout training. DQN was sensitive to its settings and slower to learn, but the agent it produced is stronger in direct matches, because it learned to block while PPO learned to win exchanges by attacking first and trading hits. The price of DQN's strength is reliability, since long self-play made it forget how to beat an opponent that rarely appeared in training. These observations come from one training run per algorithm, so they describe the two agents in the game rather than general properties of PPO and DQN.
+
+% ============================================================
+\section{Testing}
+\label{sec:testing}
+
+% TODO: parity tests (recorded matches reproduced exactly), unit tests, the Unity inference check, manual test cases.
+
+% ============================================================
+\section{Deployment}
+\label{sec:deployment}
+
+% TODO: the Windows build: requirements, size, how to run it, where match logs are saved.

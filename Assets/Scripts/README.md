@@ -80,7 +80,8 @@ What happens **to** a fighter. Every fighter type inherits these rules.
 | `CanAct` | Not stunned and not knocked down |
 | `OnHitLanded(type, atk)` | Called on the attacker by `ReceiveHit` after its attack reached the opponent (Fighter opens the follow-up window here) |
 | `ReadCommand`, `Advance`, `CollectHits`, `Move` | Tick phases, empty here and filled in by `Fighter` |
-| `PlannedX`, `LastX`, `ShiftPlanned`, `CommitMove`, `BodyHalfWidth` | Body collision: `Move` only plans the new x, RoundManager pushes overlapping bodies apart with `ShiftPlanned` (never through a wall), `CommitMove` applies it |
+| `Position`, `PlaceAt(p)` | The fighter's exact position, used by all gameplay (hitboxes, distances, walls, pushback, the AIs, the agents' observations, the match log). `PlaceAt` sets it, the Transform and (in Fighter) the Rigidbody2D, which only follows it for display: a position read back from the physics engine can be a float32 step off (its centre of mass is offset from the fighter's centre), enough to change a hit at exactly maximum reach. Kept exact since 18 Dec 2026, so the game matches the Python simulator bit for bit |
+| `PlannedX`, `LastX`, `ShiftPlanned`, `CommitMove`, `BodyHalfWidth` | Body collision: `Move` only plans the new x, RoundManager pushes overlapping bodies apart with `ShiftPlanned` (never through a wall), `CommitMove` applies it. `BodyHalfWidth` = the box collider's size × scale / 2 (not its physics bounds, which are recomputed from the body's position) |
 | `ReceiveHit(atk, attackerX, attacker)` | Block / normal / counter / punish counter, damage, stun, pushback. Fires `HitReceived` |
 | `TickStun()` | Counts stun and knockdown down. The hit tick itself doesn't count |
 | `ApplyPushback`, `IsAgainstWall`, `ConsumePush`, `ClampToStage` | Pushback (sent to the attacker if the defender is cornered) and wall limits |
@@ -102,7 +103,7 @@ What a fighter **does**, using its `CharacterData`.
 | `Advance` | Ends a finished attack, starts the follow-up if `cmd.followUp` and it is available (cancelling the attack that hit), otherwise starts a requested attack if idle and free, steps the attack tick |
 | `HasFollowUp`, `FollowUpAvailable`, `FollowUpTicksLeft`, `FollowUpAfterBlock`, `IsFollowUp`, `FollowUpIndex` (-2) | Target combo: for `followUpWindowTicks` after a `canFollowUp` attack connects (hit or blocked, not a whiff). Closed by starting any attack or being hit |
 | `CollectHits` | Records a hit (once per swing) when the active hitbox overlaps the opponent |
-| `Move` | Stun / knockdown countdown, facing, walking (locked while attacking, stunned or knocked down), the attack's forward slide (`AttackStep`), pushback, wall clamp. Sets `PlannedX`; `CommitMove` then calls `rb.MovePosition` |
+| `Move` | Stun / knockdown countdown, facing, walking (locked while attacking, stunned or knocked down), the attack's forward slide (`AttackStep`), pushback, wall clamp. Sets `PlannedX`; `CommitMove` then assigns it with `PlaceAt` (not `rb.MovePosition`, see `Position`) |
 | `CurrentAttackPhase`, `HitboxActive`, `RecoveryTicksLeft` | Attack timing information |
 | `ExtraHurtboxActive`, `ExtraHurtbox`, `IsHitBy` | Extended sword-arm hurtbox |
 | `AttackSerial` | Goes up by one each time an attack starts (used by the animator and the input buffer) |
@@ -246,7 +247,7 @@ Writes a JSON log per match (put it on the RoundManager's GameObject): setup, in
 | `OnMatchStarted` | New log: rules, players (character, controller, `DataHash`, the CPU's / agent's `seed`), and saves an unfinished previous match (Shift + R) |
 | `OnCommandsRead` | Every tick: each fighter's `LastCommand`, written only when it changes (`Pack` compares them) |
 | `OnHitApplied`, `OnTickFinished` | Stats and events: hits, blocks, damage, knockdowns; attacks started (via `AttackSerial`) |
-| `OnRoundEnded`, `OnMatchEnded` | Round results (health, positions), then the summary and `Save()` |
+| `OnRoundEnded`, `OnMatchEnded` | Round results (health, exact positions after that tick's move), then the summary and `Save()` |
 | `OnManualRestart` | R / Shift + R become events, so a replay restarts at the same tick |
 | `OnDestroy` | Leaving the scene saves an unfinished match (`endedBy` = quit) |
 | `DataHash(data)` | Fingerprint of a character's gameplay numbers: shows if a log was recorded with different data (public: the replay page uses it) |
@@ -255,6 +256,9 @@ Writes a JSON log per match (put it on the RoundManager's GameObject): setup, in
 Nothing is recorded while a replay is watched (`ReplaySession.IsActive`).
 
 `moveX` is stored as -1 / 0 / +1. The fighter only uses its sign past ±0.1, so this replays exactly.
+
+`FormatVersion` 2 (since 18 Dec 2026): a round's `x` is the exact `Position` after that tick's move. Format 1 stored
+the Transform, which the physics engine hadn't moved yet on that tick, so the position before the move.
 
 ### Replays: `ReplaySession.cs` (static), `ReplayController`, `ReplayPlayer.cs`, `ReplayMenu.cs`, `ReplayRow.cs`
 A saved match is played again from its log: the same characters, start positions and rules, and every recorded input
@@ -312,6 +316,27 @@ Shows `panel` (with `retryButton` and `quitButton`) when `RoundManager.WaitingFo
 **Retry** = `RoundManager.StartMatch()` (same fighters, 0 - 0). **Quit** loads `quitScene` (Menu). Not shown during a replay (`ReplayPlayer` has its own end menu).
 Put the script on the Canvas, **not** on the panel: a hidden object stops running its scripts.
 
+### `FrameMeter.cs`
+Training mode's frame meter, on FightingCanvas. Every tick (`RoundManager.BeforeTick` / `TickFinished`) it stores a
+cell per fighter: the attack phase (`CurrentAttackPhase`), else hitstun / blockstun / knockdown, else free. An exchange
+starts when either fighter is busy and ends (the meter freezes) when both are free; `R` / a new round clears it.
+
+**Frame advantage** comes from when each fighter can act again (`CanAct` and `RecoveryTicksLeft == 0` at the start of a
+tick): once both can and both were busy, a player's advantage = the tick the other could act again − the tick it could.
+An attack started on the first free tick still counts from that tick, so blockstrings work; after each number both
+must be busy again for the next. A whiff (only one side busy) shows none. Checked against the engine (the Python copy):
+stab −3 on block, +2 on hit, as in `rl/tests/run_tests.py`.
+
+| Field | Use |
+|---|---|
+| `meterImage` | A RawImage: the script draws the cells into a small point-filtered texture on it. You place and size it (right-click the component → *Match RawImage size to the cells (x2)*: 642 × 40, pixel-exact; the default 100 × 100 would squash it) |
+| `p1AdvantageText`, `p2AdvantageText` | TMP texts for each player's advantage ("+2" green, "-3" red, "0" white) |
+| `p1InfoText`, `p2InfoText`, `infoFormat` | Optional: each player's last attack's frame data from its `AttackData`, no move name: `infoFormat` ("startup: {0}  active: {1}  recovery: {2}") gets the startup, active and recovery ticks. P1's text only shows P1's attacks, P2's only P2's |
+| `showInTraining` / `showInVersus`, `toggleKey` (F1) | When it shows |
+| `maxCells` (80), `cellWidth` (3), `cellHeight` (8), `gap`, `rowGap`, colours | Look. A longer exchange scrolls |
+
+Put the script on the Canvas, not on the RawImage (hiding the meter would stop it).
+
 ### `RoundHUD.cs`
 Shows the RoundManager's state. All fields are optional.
 `timerText` (turns `timerLowColor` at `lowTimeSeconds` and below), `p1RoundMarkers` / `p2RoundMarkers`
@@ -348,8 +373,8 @@ held until it comes out. Observations come from `FighterObservations`, including
 
 Models: `Assets/Resources/Models/fighter_ppo.onnx` and `fighter_dqn.onnx` (the 3M agents, `rl/runs/ppo_v3_3m` and `dqn_v3_3m`, final checkpoints, since 18 Dec; before them the tuned agents `ppo_v2_tuned` / `dqn_v2_tuned`; the PPO network has two
 hidden layers of 512, the DQN one 120 and 84), written by
-`rl/export_onnx.py` (input `obs` [1, 47]; output `logits` [1, 8] or `q_values` [1, 18]). The earlier v1 agents are kept as
-`fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx` (assign them to `MatchSetup`'s `ppoModel` / `dqnModel` to use them). `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
+`rl/export_onnx.py` (input `obs` [1, 47]; output `logits` [1, 8] or `q_values` [1, 18]). The earlier v1 agents
+(`fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx`) were removed on 20 Dec 2026 and remain in git history. `Run(obs)` / `RunOnce(asset, obs)` run one forward pass, used by the checks.
 
 **Decision report** (`AgentDecisionReport.cs`): when a match ends, each neural opponent prints to the Console the
 softmax probabilities of its decisions, averaged over the match and split by situation (out of reach, in reach,
@@ -379,8 +404,8 @@ in range), `LowShare`, `FollowUpAfterBlock`, `AttackAfterBlockstun` (within 10 t
 Reset each round (`resetProfileEachRound`) or each match.
 
 ### `GameLog.cs` (static)
-`GameLog.Info(message)` replaces `Debug.Log` for the per-hit messages. `GameLog.Enabled = false` silences them; nothing
-turns them off automatically (training runs in Python, `rl/`).
+`GameLog.Info(message)` replaces `Debug.Log` for the per-hit messages. They are off by default (`GameLog.Enabled = false`,
+since 20 Dec 2026); set `Enabled = true` in `GameLog.cs` to see every hit, block and round result in the Console.
 
 ---
 

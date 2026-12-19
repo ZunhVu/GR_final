@@ -539,26 +539,32 @@ def _safe_mult(m: float) -> float:
 
 
 def separate_bodies(a: Fighter, b: Fighter) -> None:
-    """RoundManager.SeparateBodies: push overlapping bodies apart (the faster one pushes the slower)."""
+    """RoundManager.SeparateBodies: push overlapping bodies apart (the faster one pushes the slower).
+
+    Rounding as in Unity's Mono runtime, which keeps C# float arithmetic in double precision and rounds to float32
+    only at certain points: when a value is passed as a float argument or returned (Mathf.Max, ShiftPlanned's dx),
+    stored in a field (PlannedX), or chosen by a ?: expression (leftGivesBack). Locals such as overlap stay double.
+    Found 18 Dec 2026 by tracing Unity's positions every tick: this order matched all 6,364 traced ticks where the
+    fighters touched; rounding every step to float32 left the pushed fighter one float32 step off on about 1 in 7."""
     a_is_left = a.last_x < b.last_x or (approximately(a.last_x, b.last_x) and a.facing_right)
     left, right = (a, b) if a_is_left else (b, a)
-    min_gap = f32(left.half_width + right.half_width)
+    min_gap = left.half_width + right.half_width                       # local: double
 
     def gap_overlap() -> float:
-        return f32(min_gap - f32(right.planned_x - left.planned_x))
+        return min_gap - (right.planned_x - left.planned_x)             # local: double
 
     overlap = gap_overlap()
     if overlap <= 0.0:
         return
-    left_push = max(0.0, f32(left.planned_x - left.last_x))
-    right_push = max(0.0, f32(right.last_x - right.planned_x))
-    total = f32(left_push + right_push)
-    left_gives_back = f32(right_push / total) if total > 0.0 else 0.5
-    left.shift_planned(f32(-overlap * left_gives_back))
-    right.shift_planned(f32(overlap * f32(1.0 - left_gives_back)))
+    left_push = f32(max(0.0, f32(left.planned_x - left.last_x)))      # Mathf.Max(float, float)
+    right_push = f32(max(0.0, f32(right.last_x - right.planned_x)))
+    total = left_push + right_push
+    left_gives_back = f32(right_push / total) if total > 0.0 else 0.5   # the ?: result
+    left.shift_planned(f32(-overlap * left_gives_back))                # ShiftPlanned(float dx)
+    right.shift_planned(f32(overlap * (1.0 - left_gives_back)))
     overlap = gap_overlap()
     if overlap > 0.0:
-        left.shift_planned(-overlap)
+        left.shift_planned(f32(-overlap))
     overlap = gap_overlap()
     if overlap > 0.0:
-        right.shift_planned(overlap)
+        right.shift_planned(f32(overlap))

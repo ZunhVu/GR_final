@@ -1,0 +1,324 @@
+% ============================================================
+% Chapter 4. Game design
+% Follows the sections of the SOICT game thesis template, framed around the game as an environment for AI.
+% Only references its own sections, tables and figures.
+% Figures: Figure/in_game, main_menu, char_select, control_menu, replay (screenshots of the game).
+% Needs in main.tex: \usepackage{tikz} and \usetikzlibrary{shapes.geometric, arrows.meta}
+% ============================================================
+\chapter{Game design}
+\label{chap:game-design}
+
+The previous chapter presented the timing concepts of fighting games and the reinforcement learning methods used in this thesis. In a project that applies reinforcement learning to game development, the game is more than a product: it is also the environment in which the agents learn, and every rule and number in it becomes part of the problem they solve. Its design therefore has to serve two users at once, the players and the learning agents. This chapter describes the game from both points of view. Section~\ref{sec:game-overview} gives an overview, and Section~\ref{sec:design-for-rl} explains the design decisions made so that the game could be used for training. Section~\ref{sec:gameplay} and Section~\ref{sec:mechanics} then describe the gameplay and the mechanics, which define what the agents must learn, and the remaining sections present the controls, the setting, the opponents, the level and the user interface.
+
+% ============================================================
+\section{Game overview}
+\label{sec:game-overview}
+
+The game is a two-dimensional, one-on-one fighting game for Windows personal computers, drawn in pixel art and set in a Roman arena. Two gladiators of the murmillo type, armed with a short sword and a shield, fight on a single stage seen from the side. Its main feature is the choice of opponent: each side of a match can be controlled by the player, by a scripted CPU or by one of two agents trained with reinforcement learning, PPO and DQN, so that a player can fight a trained agent or watch two agents fight each other. A Training mode against a dummy and a replay feature complete the game. Figure~\ref{fig:ingame} shows a match.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{Figure/in_game}
+\caption{A match in the Versus mode}
+\label{fig:ingame}
+\end{figure}
+
+% ============================================================
+\section{Designing the game for reinforcement learning}
+\label{sec:design-for-rl}
+
+A commercial game is usually designed for players first, and an AI opponent is added to it afterwards. In this project, the game was designed from the start so that agents could be trained on it and placed back into it. Six decisions follow from this goal.
+
+\textit{Deterministic logic.} The game advances in fixed ticks of 1/60 of a second, independent of the frame rate, and its outcome depends only on the inputs of both sides. The same inputs always produce the same match. Determinism makes training and evaluation repeatable and is the condition for the next decision.
+
+\textit{Logic separated from presentation.} All rules, positions and collisions are computed by the game's own code from rectangles and numbers, without the physics engine, the animations or the rendering. The logic can therefore be reproduced exactly outside the engine, in a simulator that runs much faster than real time, which is what makes training millions of decisions practical.
+
+\textit{The same rules for every controller.} Players, the scripted CPU and the agents all control a fighter in the same way: they produce a command each tick, and the fighter decides whether the command is allowed. An agent cannot act during recovery, react during stun or move faster than a player, so a strategy it learns is a strategy a player could also use, and its strength comes from its decisions rather than from extra abilities.
+
+\textit{A small action space with meaningful decisions.} The character has three attacks, two attack heights and a block. Together with movement and crouching, every command can be expressed by 18 combinations, a space small enough to learn. The moves were nevertheless designed so that choices matter: a low attack beats a standing block, a missed attack can be punished during its recovery, and the follow-up is a guaranteed combo after a hit but a risk after a block. An agent that only repeats one attack can be beaten, so the game rewards strategy and not a single trick.
+
+\textit{Fair conditions for comparison.} Both sides play the same character on a single stage. Mirror matches remove any advantage of one character over another, so that when two agents or an agent and the scripted CPU play each other, the result reflects how they play.
+
+\textit{Data-driven characters and recorded matches.} The frame data, hitboxes, damage and stun of every attack are stored as data rather than code, and the simulator reads the same data files as the game, so a balance change made in the game is automatically used in training. Every match played in the game is recorded with the commands of both sides on every tick. These recordings serve to verify that the simulator reproduces the game exactly, and, through the replay feature, to review how the agents and the players behaved.
+
+% ============================================================
+\section{Gameplay}
+\label{sec:gameplay}
+
+A match is played as the first to win two rounds of 100 seconds. A round is a contest for space: each fighter tries to stay at the distance where its own attacks reach while avoiding the opponent's, walks in when the opponent is vulnerable and backs away or blocks when it is not. When one fighter attacks, the other must decide within a fraction of a second whether to block, and whether to block standing or crouching. An attack that connects opens a short window for a follow-up, which is guaranteed after a hit but can be punished after a block, so the attacker must judge whether the first attack hit and how the opponent is likely to react. These are the decisions that a player makes in every round, and they are the decisions that the agents have to learn.
+
+% ============================================================
+\section{Mechanics}
+\label{sec:mechanics}
+
+\subsection{Rules}
+\label{sec:rules}
+
+A fighter wins a round by reducing the opponent's health from 100 to zero, a knockout (K.O.). If the 100 seconds run out first, the fighter with more health remaining wins. If both fighters are knocked out on the same tick, or if the time runs out with equal health, the round is a draw and both fighters are credited with it, so that a match always ends. The first fighter to win two rounds wins the match. Fighters cannot act during the countdown at the start of a round or after the round has ended. These rules also define the end of an episode and the terminal rewards of the learning problem.
+
+\subsection{Model of the game universe}
+\label{sec:universe}
+
+The game universe is a single stage closed by a wall on each side, in which all durations are counted in ticks. Each fighter has a position along the floor, faces the opponent and turns around automatically when they cross. The fighters cannot pass through each other: when the two press into each other, the one moving faster pushes the other back. Each fighter has a hurtbox, the rectangle in which it can be hit, which becomes shorter when it crouches; during some attacks, the extended sword arm adds a second hurtbox. An attack hits when its hitbox overlaps the opponent's hurtbox. Because these are plain rectangles and numbers, the simulator can compute exactly the same collisions as the game.
+
+\subsection{Character actions}
+\label{sec:actions}
+
+The character can walk forward and backward, crouch, block and attack. Holding the direction away from the opponent while not attacking blocks incoming attacks; crouching at the same time blocks low. A crouching fighter cannot walk. The character has three attacks, whose frame data is given in Table~\ref{tab:frame-data}. The stab is a standing mid attack and the low stab a crouching low attack. When either of them connects, whether it hits or is blocked, the follow-up, a shield bash, can be started during the next 8 ticks by pressing forward and attack. The follow-up cancels the rest of the first attack and slides the character forward so that it still reaches after the pushback of the first hit. On hit it forms a true combo and knocks the opponent down; on block it leaves the attacker 12 ticks behind, enough for the defender to punish.
+
+\begin{table}[htbp]
+\centering
+\caption{Frame data of the character's attacks (durations in ticks of 1/60 s)}
+\label{tab:frame-data}
+\begin{tabular}{|l|c|c|c|}
+\hline
+\textbf{Property} & \textbf{Stab} & \textbf{Low stab} & \textbf{Shield bash} \\
+\hline
+Height & Mid & Low & Mid \\
+\hline
+Startup & 6 & 5 & 4 \\
+\hline
+Active & 3 & 2 & 3 \\
+\hline
+Recovery & 9 & 7 & 20 \\
+\hline
+Damage & 4 & 3 & 15 \\
+\hline
+Chip damage & 1 & 1 & 2 \\
+\hline
+Hitstun & 13 & 13 & 20 \\
+\hline
+Blockstun & 8 & 8 & 10 \\
+\hline
+Can be followed up & Yes & Yes & No \\
+\hline
+Knockdown on hit & No & No & Yes \\
+\hline
+\end{tabular}
+\end{table}
+
+The result of an attack that connects depends on what the defender was doing, as summarized in Table~\ref{tab:hit-types}. Every attack hits at most once per swing, and when both fighters' attacks connect on the same tick, both hits land. When the defender is against a wall, the attacker is pushed back instead, so that a fighter in the corner is not trapped indefinitely. A clean hit by the follow-up starts a knockdown: the fighter falls for 20 ticks, lies on the ground for 20 and gets up for 18, and cannot act or be hit during the whole sequence. A player's attack presses are remembered for 6 ticks, so a press made slightly early still produces the attack; an agent instead holds its attack request until the attack starts.
+
+\begin{table}[htbp]
+\centering
+\caption{Results of an attack that connects}
+\label{tab:hit-types}
+\small
+\begin{tabular}{|p{4.6cm}|p{2.6cm}|p{5.6cm}|}
+\hline
+\textbf{Defender's situation} & \textbf{Result} & \textbf{Effect} \\
+\hline
+Blocking at the right height, not in hitstun & Blocked & Chip damage, blockstun, small pushback \\
+\hline
+Not attacking & Normal hit & Damage, hitstun, pushback \\
+\hline
+In the startup or active phase of an attack & Counter hit & Damage multiplied, extra hitstun \\
+\hline
+In the recovery phase of an attack & Punish counter & Larger damage multiplier, more extra hitstun \\
+\hline
+\end{tabular}
+\end{table}
+
+These numbers shape the strategy space available to an agent. When the stab connects on its first active tick, it leaves the attacker three ticks behind on block, so an attacker cannot keep pressing safely after a block, while the shield bash is twelve ticks behind on block, so using it after a blocked attack is a gamble that a cautious opponent can punish. Counter hits reward attacking into an opponent's startup, and punish counters reward waiting for a missed attack. A strong agent has to balance these risks rather than repeat a single action.
+
+\subsection{Screen flow}
+\label{sec:screen-flow}
+
+Figure~\ref{fig:screen-flow} shows the flow between the screens. From the main menu, the player opens the Play page and chooses the Versus mode, the Training mode or the list of recorded matches. The character selection screen follows, where the fighter of each side is chosen and, in the Versus mode, its controller: the player, the scripted CPU, the PPO agent or the DQN agent. The fight follows, and at the end of a Versus match the player can play again or return to the main menu. A recorded match, whether between a player and an agent or between two agents, can be watched again from the replay list. A pause menu, an options page for the volume and a controls page for changing the keys are also available.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize, >=Stealth,
+  main/.style={rectangle, rounded corners=3pt, draw=green!45!black, fill=green!15, minimum width=2.7cm, minimum height=0.8cm, align=center},
+  menu/.style={rectangle, rounded corners=2pt, draw=red!60!black, fill=red!15, minimum width=2.7cm, minimum height=0.8cm, align=center},
+  opt/.style={ellipse, draw=red!60!black, fill=red!15, minimum width=2.6cm, minimum height=0.9cm, align=center, inner sep=1pt},
+  state/.style={diamond, aspect=2.4, draw=green!45!black, fill=green!15, align=center, inner sep=1pt},
+  term/.style={circle, fill=black, minimum size=0.45cm, inner sep=0pt},
+  lbl/.style={fill=white, inner sep=1pt, font=\scriptsize}
+]
+\node[term] (start) at (0,0) {};
+\node[main] (mainmenu) at (0,-1.5) {Main Menu};
+\node[menu] (exit) at (4.6,-1.5) {Exit Game};
+\node[term] (end) at (7.0,-1.5) {};
+\node[menu] (settings) at (-4.6,-1.5) {Options / Controls};
+\node[main] (play) at (0,-3.3) {Play Menu};
+\node[menu] (replays) at (-4.6,-3.3) {Replays};
+\node[main] (playback) at (-4.6,-5.1) {Replay Playback};
+\node[main] (charsel) at (0,-5.1) {Character Select};
+\node[opt] (ctrl) at (4.6,-5.1) {Controller per side:\\Player, Scripted CPU,\\PPO agent, DQN agent};
+\node[main] (fight) at (0,-6.9) {Fight};
+\node[menu] (pause) at (4.6,-6.9) {Pause Menu};
+\node[state] (match) at (0,-8.8) {Match Over};
+\node[menu] (matchend) at (0,-10.6) {Match End Menu};
+
+\draw[->] (start) -- node[lbl] {Start Game} (mainmenu);
+\draw[->] (mainmenu) -- (exit);
+\draw[->] (exit) -- (end);
+\draw[<->] (mainmenu) -- (settings);
+\draw[->] (mainmenu) -- (play);
+\draw[<->] (play) -- (replays);
+\draw[<->] (replays) -- node[lbl] {Watch} (playback);
+\draw[->] (play) -- node[lbl] {Versus / Training} (charsel);
+\draw[->] (charsel) -- (ctrl);
+\draw[->] (charsel) -- node[lbl] {Start} (fight);
+\draw[<->] (fight) -- node[lbl] {Escape} (pause);
+\draw[->] (fight) -- node[lbl] {first to 2 rounds} (match);
+\draw[->] (match) -- (matchend);
+\draw[->] (matchend.east) -- ++(1.6,0) |- node[lbl, pos=0.25] {Retry} ([yshift=-0.2cm]fight.east);
+\draw[->] (matchend.west) -- ++(-6.2,0) -- node[lbl] {Quit} ++(0,10.0) -| ([xshift=-1.0cm]mainmenu.north);
+\end{tikzpicture}%
+}
+\caption{Screen flow of the game (the Training mode has no rounds; the player leaves it through the pause menu)}
+\label{fig:screen-flow}
+\end{figure}
+
+\subsection{Game options}
+\label{sec:options}
+
+Table~\ref{tab:modes} compares the two playing modes. The Versus mode is where the trained agents are used. Each side can be controlled by the player, the scripted CPU, the PPO agent or the DQN agent, with at most one side controlled by the player, so a match can be a player against an agent, a player against the scripted CPU, or two computer-controlled opponents against each other, for example PPO against DQN. The Training mode pairs the player with a practice dummy whose behaviour can be switched between standing idle, attacking and blocking. The player can also set the volume of the music and the sound effects and change the keys of the main actions; both settings are saved between sessions.
+
+\begin{table}[htbp]
+\centering
+\caption{Playing modes}
+\label{tab:modes}
+\small
+\begin{tabular}{|p{2.8cm}|p{5.0cm}|p{5.0cm}|}
+\hline
+ & \textbf{Versus} & \textbf{Training} \\
+\hline
+Opponent & Scripted CPU, PPO agent or DQN agent; either side can be computer-controlled & Dummy: idle, attacking or blocking \\
+\hline
+Timer and rounds & 100-second rounds, first to two & None: the fight continues until the player leaves \\
+\hline
+Health & Lost for the whole round & Refills once the fighter has been free to act for one second \\
+\hline
+Match recording & Saved, can be replayed and used to verify the simulator & Not saved \\
+\hline
+Role for the AI & Playing against the agents, watching them fight each other & Studying the frame data that the agents learn to exploit \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Feedback for the player}
+\label{sec:feedback}
+
+Health bars show each fighter's health, with a trail for the damage just taken, and a round display shows the time left, the rounds won and announcements such as the start of a round or a knockout. Each animation corresponds to a phase of the game state, such as the startup of an attack, hitstun or knockdown, so the player can read the situation from the screen, which is the same information that the agents observe. Sound effects mark hits, blocks, follow-ups, knockdowns and the start and end of a match. In the Training mode, a frame meter shows the phase of every tick for both fighters and the frame advantage after each exchange. It makes visible the timing relations that the agents learn, for example that a stab connecting at close range leaves the attacker three ticks behind when blocked and two ticks ahead when it hits.
+
+% ============================================================
+\section{Control}
+\label{sec:control}
+
+The game is played with a keyboard or a gamepad, with the default keyboard controls listed in Table~\ref{tab:controls}. Blocking and the follow-up are not separate buttons but combinations of direction and attack, which keeps the number of keys small. The same small set of inputs is what an agent controls: its three choices, whether to move forward, back or stay, whether to crouch, and whether to attack or start the follow-up, correspond directly to these keys. The keys for walking, crouching and attacking can be changed on the controls page.
+
+\begin{table}[htbp]
+\centering
+\caption{Default keyboard controls}
+\label{tab:controls}
+\small
+\begin{tabular}{|p{4.4cm}|p{8.6cm}|}
+\hline
+\textbf{Input} & \textbf{Action} \\
+\hline
+A / D & Walk left / right \\
+\hline
+Hold away from the opponent & Block (standing block stops mid attacks) \\
+\hline
+Hold S & Crouch; S and away from the opponent gives a crouching block, which stops mid and low attacks \\
+\hline
+J & Attack: the stab standing, the low stab crouching \\
+\hline
+Forward and J after a stab or low stab connects & Follow-up (shield bash) \\
+\hline
+1 / 2 / 3, F1 (Training mode) & Dummy behaviour; show or hide the frame meter \\
+\hline
+Escape (gamepad: Start) & Pause menu \\
+\hline
+\end{tabular}
+\end{table}
+
+% ============================================================
+\section{Story and narrative}
+\label{sec:story}
+
+The game has no narrative campaign. Its setting is the gladiatorial games of ancient Rome, where evenly matched fighters met in single combat in front of a crowd, which provides a natural frame for one-on-one duels between identical opponents. The character is a murmillo, a gladiator with a crested helmet, a large shield and a short sword.
+
+% ============================================================
+\section{Game world}
+\label{sec:game-world}
+
+The game world is a single arena seen from the side, with a flat floor closed by walls on both sides, which limit how far a fighter can retreat and create corner situations. The music and sound effects follow the setting, with brass instruments at the start and end of a match and the sound of the sword on the shield for blocks.
+
+% ============================================================
+\section{Characters and opponents}
+\label{sec:characters}
+
+The game has one playable character, the murmillo, with the attributes listed in Table~\ref{tab:character}. In a mirror match, the second fighter is drawn with a different colour palette so that the two can be told apart.
+
+\begin{table}[htbp]
+\centering
+\caption{Attributes of the murmillo}
+\label{tab:character}
+\small
+\begin{tabular}{|p{4.6cm}|p{8.4cm}|}
+\hline
+\textbf{Attribute} & \textbf{Value} \\
+\hline
+Health & 100 \\
+\hline
+Walking speed & Forward 0.5, backward 0.4 (units per second) \\
+\hline
+Attacks & Stab (mid), low stab (low), shield bash (follow-up) \\
+\hline
+Follow-up window & 8 ticks after a stab or low stab connects \\
+\hline
+Knockdown & Fall 20, lie down 20, get up 18 ticks \\
+\hline
+\end{tabular}
+\end{table}
+
+The opponents form a progression from simple to learned behaviour. The training dummy stands idle, attacks again as soon as it can, or blocks every attack at the right height. The scripted CPU represents the traditional approach to game AI and serves as the baseline for the trained agents. Every few ticks it decides what to do according to hand-written rules: it blocks an attack that is about to reach it with a fixed probability, crouching against low attacks, attacks when one of its attacks can reach, and otherwise steps back, waits or walks in; after the opponent has blocked standing, it favours a low attack, and it continues with the follow-up most of the time after a hit but only occasionally after a block. In the game its random choices change from match to match, while in training and evaluation they come from a fixed seed, so that results can be repeated.
+
+The PPO agent and the DQN agent are the opponents obtained by reinforcement learning. No rule of their behaviour was written by hand: they learned it from rewards by playing the game. In the game they are controllers like the others, with the same commands, rules and timing as a player, and they observe only information that a player can see on the screen. The dummy and the scripted CPU are also among the opponents the agents were trained against, together with harder opponents that exist only in the training simulator, as described in the next chapter.
+
+% ============================================================
+\section{Levels}
+\label{sec:levels}
+
+The game has a single level, the arena, and no progression between levels; the challenge comes from the choice of opponent, from the scripted CPU to the trained agents. A single stage keeps the conditions identical in every match, which is necessary to compare the opponents fairly, and it removes stage differences that the agents would otherwise have to learn.
+
+% ============================================================
+\section{User interface}
+\label{sec:ui}
+
+The main screens of the interface are shown in Figure~\ref{fig:ui}. The most important screen for this thesis is the character selection, shown in Figure~\ref{fig:ui}(b), where a button under each side selects its controller, so that the trained agents are chosen in the same way as a character. The main menu, in Figure~\ref{fig:ui}(a), leads to the playing modes, the replays, the options and the controls page. The controls page, in Figure~\ref{fig:ui}(c), lists the keys and lets the player change them by selecting a key and pressing the new one. The replay list, in Figure~\ref{fig:ui}(d), shows the recorded matches with their date, characters, controllers and result, so that matches against the agents can be found and watched again. During a fight, the screen shows the health bars, the timer and the rounds won at the top, with announcements in the centre, and a pause menu gives access to the volume settings and to the other screens.
+
+\begin{figure}[htbp]
+\centering
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{Figure/main_menu}\\[0.3em]
+{\small (a) Main menu}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{Figure/char_select}\\[0.3em]
+{\small (b) Character selection with the controller of each side}
+\end{minipage}\\[1em]
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{Figure/control_menu}\\[0.3em]
+{\small (c) Controls page}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}
+\centering
+\includegraphics[width=\textwidth]{Figure/replay}\\[0.3em]
+{\small (d) Replay list}
+\end{minipage}
+\caption{Main screens of the user interface}
+\label{fig:ui}
+\end{figure}
+
+% ------------------------------------------------------------
+This chapter described the game both as a product for players and as an environment for learning agents. Its design was driven by the needs of reinforcement learning: deterministic logic separated from presentation, so that it can be reproduced exactly in a fast simulator; the same rules for players, the scripted CPU and the agents; a small set of 18 actions in which the frame data still makes decisions matter; mirror matches on a single stage for fair comparisons; and data files and match recordings shared with the training pipeline. On this basis, the game offers a Versus mode in which each side can be played by a human, the scripted CPU or one of the two trained agents, and a Training mode with a frame meter. The next chapter explains how the game and the training pipeline were implemented, how the agents were trained on this game and how well they perform.

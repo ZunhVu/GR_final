@@ -1,0 +1,72 @@
+% ============================================================
+% Chapter 1. Introduction
+% Uses: \cite keys from references.bib; labels chap:*, sec:* for cross-references.
+% ============================================================
+\chapter{Introduction}
+\label{chap:introduction}
+
+This chapter introduces the problem addressed by the thesis. It first explains why computer-controlled opponents in fighting games matter and why building them remains difficult, then states the objectives of the thesis, the scope of the work and the players it targets. It closes with the proposed approach and the organization of the remaining chapters.
+
+% ------------------------------------------------------------
+\section{Motivation}
+\label{sec:motivation}
+
+Fighting games are a long-standing video game genre in which two characters face each other in short, real-time duels. Each character has a fixed set of moves, and every move is defined by precise timing data: how many frames it needs before it can hit, how long it stays active and how long the character remains vulnerable afterwards. Because the outcome of an exchange depends on decisions made within a fraction of a second, the genre rewards practice, knowledge of these timings and the ability to read the opponent's habits.
+
+For a large part of their time, players do not fight other people. They learn the controls, practise combinations and play single-player modes against a computer-controlled opponent, usually called the CPU. The quality of this opponent therefore shapes the experience of new players, of players without regular human partners and of anyone who wants to practise alone. A good CPU should play by the same rules as a human, punish mistakes, defend itself and avoid repeating the same behaviour in a way that players can exploit.
+
+In practice, most CPU opponents are scripted. Designers write rules by hand, such as when to attack, when to block and how to react to a given move, and adjust the difficulty by changing reaction times or adding randomness. This approach is simple and predictable to build, but the resulting opponents are also predictable to play against. After a few matches, players can find a pattern that the script does not handle and win every time with it, while the opponent never adapts. Making a scripted opponent stronger or more varied requires more rules, and every new rule must be designed, tuned and tested by hand. The cost grows with every move added to the game.
+
+Reinforcement learning (RL) offers a different way to obtain behaviour. Instead of writing rules, the developer defines the goal through rewards, and an agent learns which actions lead to that goal by playing the game many times \cite{sutton2018reinforcement}. Deep RL methods have reached human-level performance in many video games \cite{mnih2015human}, and fighting games have been used as research environments for game AI, for example through the FightingICE platform \cite{lu2013fighting} and in work on professional-level agents for a commercial fighting game \cite{oh2022creating}. Applying RL to a fighting game is, however, not straightforward. Agents need millions of matches to learn, far more than a game running in real time can provide. The rewards must be designed so that the agent learns sound fighting behaviour rather than an exploit, and the trained agent must finally run inside the game, under the same rules and timing that players experience.
+
+Solving this problem would benefit several groups. Players would gain opponents that are harder to exploit and that behave differently from hand-written scripts. Small development teams, which cannot afford to design and tune complex scripts for every move, would gain a way to obtain an opponent from the game itself. The same approach also applies to other real-time games in which a computer-controlled opponent must react to a human within strict timing constraints.
+
+% ------------------------------------------------------------
+\section{Objectives}
+\label{sec:objectives}
+
+Existing solutions fall into two groups. Commercial fighting games mostly rely on scripted CPUs with several difficulty levels, which are reliable but predictable, as described above. Research on fighting game AI, on the other hand, has explored search-based and learning-based agents, but it is usually carried out on dedicated research platforms such as FightingICE \cite{lu2013fighting} or on large existing commercial games \cite{oh2022creating}. In the first case, the platform fixes the rules and characters, so the work cannot study how the design of a game and the training of its agents interact. In the second case, the game and its tools are not available to others, and the scale of the project is far beyond that of a small team. Few works describe the complete path from a newly built game to a trained agent that players can fight inside it, and few compare different families of RL algorithms on the same game under the same conditions.
+
+Based on these limitations, this thesis pursues three objectives. The first objective is to build a complete, playable two-dimensional fighting game with the core mechanics of the genre: frame-based attack timing, standing and crouching blocks, counter hits, a target combo and knockdowns, together with the menus, modes, sound and options expected from a finished product. The second objective is to train CPU opponents with reinforcement learning on the rules of this game and to integrate them into the game, so that players can select a trained agent as their opponent in the same way as the scripted CPU. The third objective is to compare two representative RL algorithms, Proximal Policy Optimization (PPO) \cite{schulman2017proximal}, a policy-gradient method, and Deep Q-Network (DQN) \cite{mnih2015human}, a value-based method, by training both on the same game, with the same observations, rewards and opponents, and evaluating how strong they become and how differently they play.
+
+This section only presents these objectives in general terms; the design of the game and the training and evaluation of the agents are described in detail later in the thesis.
+
+% ------------------------------------------------------------
+\section{Scope and target audiences}
+\label{sec:scope}
+
+The scope of the thesis is a single-player and local fighting game for Windows personal computers, played with a keyboard or a gamepad. The game contains one character, a Roman gladiator of the murmillo type, who fights a copy of himself in one arena. Mirror matches keep the comparison between opponents fair, since both sides have exactly the same moves and timing. The game offers two modes: a Versus mode, in which each side can be controlled by the player, the scripted CPU, the PPO agent or the DQN agent, and a Training mode against a practice dummy, with no timer and a frame meter that shows the timing of every move. The agents are trained offline and do not change while the game is played. Online play, several characters, local two-player matches and learning during a match are outside the scope of this thesis.
+
+The main audience of the game is players of fighting games aged roughly 13 to 30 who play on PC. Within this group, the game appeals to three kinds of players in particular. Beginners can learn the basic ideas of the genre, such as spacing, blocking high and low and punishing an attack, with a small move list that is easy to learn. Intermediate players who want to understand frame data can use the Training mode and its frame meter, which show the startup, active and recovery frames of each attack and the frame advantage after every exchange. Players without a regular human partner can practise against opponents that behave differently from a fixed script, from a predictable scripted CPU to the two trained agents.
+
+Outside the core fighting game audience, the pixel-art style and the Roman arena setting, with its gladiator, brass horns and crowd, are expected to attract players of retro and indie games and players interested in historical settings. The controls use only a few keys and the matches are short, which suits casual players who play in brief sessions. The game contains no story-dependent text and its interface is in English, so it does not target a specific country. Since it shows only stylized sword fighting without blood, it is expected to receive an ESRB rating of T (Teen) for violence, suitable for ages 13 and older.
+
+A second audience consists of students, researchers and small development teams interested in applying reinforcement learning to games. For them, the thesis provides a complete example of building a game, verifying a training environment against it, training agents and deploying them back into the game.
+
+% ------------------------------------------------------------
+\section{Proposal}
+\label{sec:proposal}
+
+The thesis approaches the problem with deep reinforcement learning applied to a two-dimensional, one-on-one fighting game built in the Unity engine. Two algorithms are used: PPO, chosen because it is a stable and widely used policy-gradient method, and DQN, chosen because it represents the value-based family and learns from replayed past experience. Comparing one method from each family shows how the choice of algorithm affects both the strength and the style of the resulting opponent.
+
+The proposed solution has four parts. First, the game runs on a deterministic engine that advances at a fixed rate of 60 ticks per second, so that a match depends only on the inputs of both sides and can be recorded and replayed exactly. Second, because training in real time would be far too slow, the game logic is reimplemented in Python as a Gymnasium environment \cite{towers2024gymnasium}, and this simulator is verified against matches recorded in Unity until both produce the same result on every tick. Third, the PPO and DQN agents are trained in this environment through a curriculum of increasingly difficult opponents that ends in self-play, with rewards based on damage and round results. Finally, the trained networks are exported to the ONNX format and executed inside the game, where they control a fighter under the same rules as a human player.
+
+The main contributions of the thesis are the playable game itself, a training environment verified to reproduce the game exactly, two trained agents integrated into the game, and an evaluation comparing PPO and DQN against scripted opponents and against each other. The simulator reproduces every recorded match tick for tick. Both agents defeat the scripted opponents: PPO won all of its evaluation matches and DQN 95\% of them, and in direct matches DQN defeated PPO in 68\% of 200 games.
+
+% ------------------------------------------------------------
+\section{Thesis organization}
+\label{sec:organization}
+
+The remainder of this thesis is organized as follows.
+
+Chapter 2 surveys how CPU opponents are built in commercial fighting games and in research, identifies the gap that this thesis addresses and states the functional and non-functional requirements of the game and its agents.
+
+Chapter 3 presents the background on which the work relies: the timing concepts of fighting games, such as frame data and frame advantage, the principles of reinforcement learning, the two algorithms compared, DQN and PPO, and the curriculum learning, self-play and search techniques used to train them.
+
+Chapter 4 describes the design of the game: its gameplay and rules, the character's actions and their frame data, the screen flow and options, the controls, the setting, the characters and opponents and the user interface.
+
+Chapter 5 explains how the game and the agents were developed and evaluates the result. It presents the architecture of the deterministic engine, the Python simulator and its verification, the formulation of the learning problem, the training of the agents and their integration into the game, followed by the evaluation results, the testing and the deployment.
+
+Chapter 6 details the main problems met during the work and the solutions adopted, including making the simulator reproduce the game exactly, shaping the training so that the agents learn to defend, and keeping the agents robust through long self-play.
+
+Finally, Chapter 7 summarizes the results of the thesis, discusses its limitations and outlines directions for future work.

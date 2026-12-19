@@ -81,7 +81,7 @@ MonoBehaviour:
     punishDamageMultiplier: 2
     punishCounterBonusStun: 8
   followUp:
-    name: heavy slash
+    name: shield bash
     animationState: follow_up
     height: 0
     startupTicks: 4

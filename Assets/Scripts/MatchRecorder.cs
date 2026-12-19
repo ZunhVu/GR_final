@@ -27,7 +27,9 @@ public class MatchRecorder : MonoBehaviour
     [Tooltip("Folder for the logs. In the Editor it is inside the project folder (next to Assets); in a build, in Application.persistentDataPath")]
     [SerializeField] private string folderName = DefaultFolderName;
 
-    public const int FormatVersion = 1;
+    // 2 (18 Dec 2026): a round's x is the fighter's exact position after that tick's move (BaseFighter.Position).
+    // 1: the Transform's x, which the physics engine hadn't moved yet on that tick, so the position before the move.
+    public const int FormatVersion = 2;
     public const string InputFormat = "tick,player,moveX,attack,crouch,guard,followUp";
 
     public string LastSavedPath { get; private set; }
@@ -129,7 +131,7 @@ public class MatchRecorder : MonoBehaviour
         public int winner;                  // 0 = P1, 1 = P2, -1 = draw
         public string reason;               // K.O., DOUBLE K.O., TIME
         public int[] health = new int[2];   // left at the end of the round
-        public float[] x = new float[2];    // positions at the end of the round (a replay should match them)
+        public float[] x = new float[2];    // positions at the end of the round, exact (see FormatVersion)
     }
 
     // ---------- hooking into the RoundManager ----------
@@ -241,7 +243,7 @@ public class MatchRecorder : MonoBehaviour
             {
                 BaseFighter f = roundManager.GetFighter(i);
                 if (f == null) continue;
-                log.players[i].startX = f.transform.position.x;
+                log.players[i].startX = f.Position.x;
                 log.players[i].startFacingRight = f.FacingRight;
             }
         AddEvent(roundStartTick, "round", "Round " + round + " starts");
@@ -335,7 +337,7 @@ public class MatchRecorder : MonoBehaviour
             BaseFighter f = roundManager.GetFighter(i);
             if (f == null) continue;
             r.health[i] = f.FighterHealth != null ? f.FighterHealth.Current : 0;
-            r.x[i] = f.transform.position.x;
+            r.x[i] = f.Position.x;
         }
         log.rounds.Add(r);
         log.roundWins[0] = roundManager.Wins(0);

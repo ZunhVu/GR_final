@@ -71,7 +71,7 @@ public class OpponentProfile
         wasAttacking = opponent.IsAttacking;
 
         // Free and in range: did they attack within the next few ticks?
-        float distance = UnityEngine.Mathf.Abs(opponent.transform.position.x - self.transform.position.x);
+        float distance = UnityEngine.Mathf.Abs(opponent.Position.x - self.Position.x);
         bool free = opponent.CanAct && !opponent.IsAttacking;
         if (opportunityLeft < 0 && free && distance < AttackDistance) { opportunityLeft = OpportunityTicks; attackedInOpportunity = false; }
         if (opportunityLeft >= 0)

@@ -132,7 +132,7 @@ def follow_up_combo_knocks_down():
     for _ in range(80):
         m.step()
     names = [h[2] for h in hits]
-    assert names[:2] == ["stab", "heavy slash"], hits
+    assert names[:2] == ["stab", "shield bash"], hits
     assert b.health.current == 100 - 4 - 15
     assert hits[1][3] in (NORMAL, COUNTER)
 

@@ -108,6 +108,7 @@ public class Fighter : BaseFighter
         rb.bodyType = RigidbodyType2D.Kinematic;
         rb.gravityScale = 0f;
         startPos = rb.position;
+        PlaceAt(startPos);
         startFacingRight = facingRight;
         SetFacing(facingRight);   // match the sprite to the Facing Right checkbox
         if (data != null) Setup(data);
@@ -134,9 +135,15 @@ public class Fighter : BaseFighter
     {
         startPos = position;
         startFacingRight = faceRight;
-        rb.position = position;
-        transform.position = position;
+        PlaceAt(position);
         SetFacing(faceRight);
+    }
+
+    // The exact position (BaseFighter.Position), the Transform and the physics body, which only follows it
+    protected override void PlaceAt(Vector2 p)
+    {
+        base.PlaceAt(p);
+        if (rb != null) rb.position = p;
     }
 
     // Uses the first enabled controller on this GameObject, so you swap who's in control by enabling one and disabling the others
@@ -266,7 +273,7 @@ public class Fighter : BaseFighter
         if (!opponent.IsHitBy(AttackHitbox(currentAttack))) return;
 
         hitThisAttack = true;   // stop it from hitting again during the same swing
-        hits.Add(new PendingHit { target = opponent, attacker = this, attack = currentAttack, attackerX = transform.position.x });
+        hits.Add(new PendingHit { target = opponent, attacker = this, attack = currentAttack, attackerX = Position.x });
     }
 
     public override void Move()
@@ -293,8 +300,8 @@ public class Fighter : BaseFighter
             velocity.x = 0f;
         }
 
-        LastX = rb.position.x;
-        Vector2 newPos = rb.position + velocity * Time.fixedDeltaTime;
+        LastX = Position.x;
+        Vector2 newPos = Position + velocity * Time.fixedDeltaTime;
         newPos.x += AttackStep();   // attacks that slide forward (e.g. the follow-up)
 
         newPos.x += ConsumePush();
@@ -316,7 +323,9 @@ public class Fighter : BaseFighter
         return facingRight ? perTick : -perTick;
     }
 
-    public override void CommitMove() => rb.MovePosition(new Vector2(PlannedX, plannedY));
+    // Assigned, not rb.MovePosition: the physics engine would recompute the position from the body's centre of mass
+    // and could round it by a float32 step (see BaseFighter.Position)
+    public override void CommitMove() => PlaceAt(new Vector2(PlannedX, plannedY));
 
     public override AttackPhase CurrentAttackPhase
     {
@@ -335,8 +344,7 @@ public class Fighter : BaseFighter
         crouching = false;
         velocity = Vector2.zero;
         moveInput = Vector2.zero;
-        rb.position = startPos;
-        transform.position = startPos;
+        PlaceAt(startPos);
         SetFacing(startFacingRight);
     }
 

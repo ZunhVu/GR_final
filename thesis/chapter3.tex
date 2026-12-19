@@ -1,0 +1,84 @@
+% ============================================================
+% Chapter 3. Background
+% Only references its own sections and equations. Needs amsmath and amssymb (for \mathbb).
+% ============================================================
+\chapter{Background}
+\label{chap:background}
+
+The previous chapter showed that existing fighting games rely on scripted or imitating opponents, while strong learned agents remain confined to research platforms and closed commercial games, and it set the requirements for a game that places trained agents in front of players. Meeting these requirements relies on two bodies of knowledge: the timing model that defines how a fighting game is played, and the reinforcement learning methods used to train the opponents. This chapter summarizes both. Section~\ref{sec:fg-concepts} explains the timing concepts of fighting games, Section~\ref{sec:rl} introduces reinforcement learning, Sections~\ref{sec:dqn} and~\ref{sec:ppo} present the two algorithms compared in this thesis, DQN and PPO, and Section~\ref{sec:training-techniques} describes the techniques used to train them.
+
+% ============================================================
+\section{Fighting game concepts}
+\label{sec:fg-concepts}
+
+Fighting games measure time in frames. Most games of the genre run their logic at 60 frames per second, and the properties of every action are given as a number of frames. In this thesis the game logic advances in fixed steps called ticks, one tick lasting 1/60 of a second, so a tick plays the role of a frame.
+
+Every attack passes through three phases. During the \textit{startup} phase the character prepares the attack and cannot yet hit. During the \textit{active} phase the attack has a hitbox, an area that hits the opponent if it overlaps the opponent's hurtbox, the area of the body that can be hit. During the \textit{recovery} phase the attack can no longer hit and the character cannot act, which leaves it vulnerable. Short startup makes an attack hard to react to, while long recovery makes it risky to miss.
+
+When an attack connects, the defender is frozen for a number of ticks: \textit{hitstun} if the attack hit and \textit{blockstun} if it was blocked. Comparing this stun with the attacker's remaining recovery gives the \textit{frame advantage}: the number of ticks by which one side can act before the other after the exchange. A positive advantage lets the attacker continue its offence, while a negative one gives the defender the first move. An attack whose disadvantage on block is large enough for the defender to hit back before the attacker recovers is called \textit{unsafe}, and hitting back in that window is a \textit{punish}.
+
+Blocking depends on the height of the attack. A mid attack can be blocked standing or crouching, while a low attack can only be blocked crouching, so the defender must guess or react to the height. Hitting an opponent during the startup or active phase of their own attack is a \textit{counter hit}, usually rewarded with extra damage or stun. A \textit{combo} is a sequence of attacks in which each hit lands before the opponent recovers from the previous one, and a \textit{target combo} is a fixed sequence in which a specific attack can be cancelled into a specific follow-up. A \textit{knockdown} puts the opponent on the ground for a period during which neither side can attack the other.
+
+% ============================================================
+\section{Reinforcement learning}
+\label{sec:rl}
+
+Reinforcement learning studies how an agent learns to act through interaction with an environment \cite{sutton2018reinforcement}. The problem is formalized as a Markov decision process (MDP), defined by a set of states $\mathcal{S}$, a set of actions $\mathcal{A}$, a transition function $P(s' \mid s, a)$ giving the probability of reaching state $s'$ after action $a$ in state $s$, a reward function $R(s, a)$ and a discount factor $\gamma \in [0, 1)$. At each time step $t$, the agent observes the state $s_t$, chooses an action $a_t$, receives a reward $r_{t+1}$ and moves to the next state $s_{t+1}$.
+
+The behaviour of the agent is described by a policy $\pi(a \mid s)$, the probability of choosing action $a$ in state $s$. The goal is to find a policy that maximizes the expected discounted return
+\begin{equation}
+G_t = \sum_{k=0}^{\infty} \gamma^k r_{t+k+1},
+\label{eq:return}
+\end{equation}
+in which the discount factor $\gamma$ sets how much future rewards count compared with immediate ones. Two functions describe how good a situation is under a policy. The state-value function $V^\pi(s) = \mathbb{E}_\pi[G_t \mid s_t = s]$ is the expected return from state $s$, and the action-value function $Q^\pi(s, a) = \mathbb{E}_\pi[G_t \mid s_t = s, a_t = a]$ is the expected return after taking action $a$ in state $s$. The optimal action-value function satisfies the Bellman optimality equation
+\begin{equation}
+Q^*(s, a) = \mathbb{E}\left[ r_{t+1} + \gamma \max_{a'} Q^*(s_{t+1}, a') \mid s_t = s, a_t = a \right].
+\label{eq:bellman}
+\end{equation}
+
+Two families of methods follow from these definitions. Value-based methods learn an estimate of $Q^*$ and act by choosing the action with the highest value. Policy-gradient methods represent the policy directly with parameters $\theta$ and adjust them in the direction that increases the expected return. In both cases, an agent must balance exploration, trying actions to learn their effect, against exploitation, choosing the actions currently believed to be best. When the state is too large to enumerate, as in a fighting game, the value function or the policy is approximated by a neural network; this combination is known as deep reinforcement learning.
+
+% ============================================================
+\section{Deep Q-Network}
+\label{sec:dqn}
+
+Deep Q-Network (DQN) \cite{mnih2015human} approximates the action-value function with a neural network $Q(s, a; \theta)$ that takes a state and outputs one value for each action. The network is trained to satisfy Equation~\eqref{eq:bellman} by minimizing the difference between its prediction and a target built from the observed reward:
+\begin{equation}
+L(\theta) = \mathbb{E}_{(s, a, r, s') \sim \mathcal{D}} \left[ \left( r + \gamma \max_{a'} Q(s', a'; \theta^-) - Q(s, a; \theta) \right)^2 \right].
+\label{eq:dqn-loss}
+\end{equation}
+
+Two techniques make this training stable. First, the transitions $(s, a, r, s')$ collected by the agent are stored in a replay buffer $\mathcal{D}$, and the network is trained on random minibatches drawn from it. Sampling at random breaks the correlation between consecutive steps and lets each transition be used many times. Second, the target in Equation~\eqref{eq:dqn-loss} is computed with a separate target network whose parameters $\theta^-$ are copied from $\theta$ only every fixed number of steps, so the target does not move with every update. Exploration follows an $\varepsilon$-greedy rule: with probability $\varepsilon$ the agent takes a random action, and otherwise the action with the highest value. The probability $\varepsilon$ decreases linearly from 1 to a small final value during the first part of training. Because it learns from stored past experience, DQN is an off-policy method, and it requires a discrete set of actions.
+
+% ============================================================
+\section{Proximal Policy Optimization}
+\label{sec:ppo}
+
+Proximal Policy Optimization (PPO) \cite{schulman2017proximal} is a policy-gradient method of the actor-critic type. An actor network represents the policy $\pi_\theta(a \mid s)$ and a critic network estimates the state value $V(s)$. The agent collects a batch of experience with its current policy, estimates for each step how much better the chosen action was than expected, and then updates the policy for several epochs on that batch.
+
+How much better an action was than expected is measured by the advantage $\hat{A}_t$, computed with generalized advantage estimation (GAE) \cite{schulman2016high}:
+\begin{equation}
+\delta_t = r_{t+1} + \gamma V(s_{t+1}) - V(s_t), \qquad \hat{A}_t = \sum_{l=0}^{\infty} (\gamma \lambda)^l \delta_{t+l},
+\label{eq:gae}
+\end{equation}
+in which $\lambda \in [0, 1]$ trades the bias of short estimates against the variance of long ones. A large policy update based on one batch can make the policy worse, so PPO limits the change with a clipped objective. With $\rho_t(\theta) = \pi_\theta(a_t \mid s_t) / \pi_{\theta_{\mathrm{old}}}(a_t \mid s_t)$ the ratio between the new and the old probability of the chosen action, the policy maximizes
+\begin{equation}
+L^{\mathrm{CLIP}}(\theta) = \mathbb{E}_t \left[ \min\left( \rho_t(\theta) \hat{A}_t,\ \mathrm{clip}\left(\rho_t(\theta), 1 - \epsilon, 1 + \epsilon\right) \hat{A}_t \right) \right],
+\label{eq:ppo-clip}
+\end{equation}
+where $\epsilon$ is the clipping range. Once the ratio leaves the interval $[1 - \epsilon, 1 + \epsilon]$ in the direction favoured by the advantage, the objective stops increasing, so a single batch cannot push the policy far from the one that collected it. The full loss also trains the critic on the observed returns and adds an entropy bonus that keeps the policy from becoming deterministic too early. PPO is an on-policy method: each batch is used for a few epochs and then discarded. It works with discrete actions, including several independent choices made at once.
+
+% ============================================================
+\section{Training techniques}
+\label{sec:training-techniques}
+
+\textit{Curriculum learning} \cite{bengio2009curriculum} trains an agent on easy tasks before harder ones. In a fighting game, an untrained agent that faces a strong opponent from the start loses every round and receives almost no useful signal, whereas an agent that first learns to hit a standing target can then learn to break a defence and finally to fight a full opponent.
+
+\textit{Self-play} lets the agent train against copies of itself, so that its opponents improve as it does. It was central to agents that reached superhuman level in board games \cite{silver2018general}. Playing only against the latest copy can make the agent cycle between strategies that each beat the previous one, so training against a mixture of past versions is used instead, an idea related to fictitious self-play \cite{heinrich2016deep}.
+
+\textit{Action masking} prevents the agent from choosing actions that are not available in the current state. For policy-gradient methods, the logits of unavailable actions are replaced by a large negative value before the probabilities are computed, which has been shown to help learning when many actions are invalid \cite{huang2022closer}.
+
+Finally, the settings of an algorithm, such as its learning rate or discount factor, strongly affect the result. \textit{Random search} \cite{bergstra2012random} samples settings at random from given ranges, and it finds good settings with fewer trials than a grid search when only a few of the settings matter.
+
+% ------------------------------------------------------------
+This chapter summarized the knowledge on which the thesis relies. Fighting games are governed by frame data: the startup, active and recovery phases of each attack and the stun it causes decide which side can act first after every exchange, and therefore which actions are safe. Reinforcement learning frames the task of an opponent as an MDP in which an agent maximizes its return. DQN addresses it by learning action values from replayed experience with a target network, which suits a small discrete set of actions, while PPO improves a policy directly with clipped updates and handles several simultaneous choices with action masking. Curriculum learning, self-play against past versions and random search for settings complete the methods used. With this background, the next chapter presents the design of the game that the agents learn to play.

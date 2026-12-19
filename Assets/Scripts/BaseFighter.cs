@@ -43,6 +43,22 @@ public abstract class BaseFighter : MonoBehaviour
         rightWall = right;
     }
 
+    // The fighter's exact position, used by all gameplay (hitboxes, distances, walls, pushback, the AIs and the
+    // agents' observations). The physics body only follows it for display: Rigidbody2D keeps its centre of mass,
+    // not its position, so a position read back from physics can be off by a float32 step (1e-7), and an attack
+    // at exactly its maximum reach could then miss. The Python simulator keeps the same exact value.
+    private Vector2 position;
+    private bool positionSet;
+    public Vector2 Position => positionSet ? position : (Vector2)transform.position;   // before Awake: the Transform
+
+    // Puts the fighter at p: the exact position, the Transform and (in Fighter) the physics body
+    protected virtual void PlaceAt(Vector2 p)
+    {
+        position = p;
+        positionSet = true;
+        transform.position = new Vector3(p.x, p.y, transform.position.z);
+    }
+
     // The area that can be hit, in world space. Hits are rectangle overlaps, so no colliders are needed.
     public virtual Rect Hurtbox => LocalBoxToWorld(hurtboxOffset, hurtboxSize);
 
@@ -56,7 +72,7 @@ public abstract class BaseFighter : MonoBehaviour
     protected Rect LocalBoxToWorld(Vector2 offset, Vector2 size)
     {
         Vector3 s = transform.lossyScale;
-        Vector2 center = (Vector2)transform.position + new Vector2(offset.x * s.x, offset.y * s.y);
+        Vector2 center = Position + new Vector2(offset.x * s.x, offset.y * s.y);
         Vector2 worldSize = new Vector2(Mathf.Abs(size.x * s.x), Mathf.Abs(size.y * s.y));
         return new Rect(center - worldSize / 2f, worldSize);
     }
@@ -164,7 +180,7 @@ public abstract class BaseFighter : MonoBehaviour
 
         AttackPhase phase = CurrentAttackPhase;
         bool blocked = !IsHitstun && AllowBlock && WantsToBlock && CanBlock(atk);
-        float pushDir = transform.position.x >= attackerX ? 1f : -1f;//push direction
+        float pushDir = Position.x >= attackerX ? 1f : -1f;//push direction
         HitType type;
         if (blocked)
         {
@@ -236,7 +252,7 @@ public abstract class BaseFighter : MonoBehaviour
     private void DebugReceiveHit()
     {
         if (debugHit == null || !debugHit.isValid) { Debug.LogWarning(name + ": fill in Debug Hit first"); return; }
-        ReceiveHit(debugHit, transform.position.x + (facingRight ? 1f : -1f));
+        ReceiveHit(debugHit, Position.x + (facingRight ? 1f : -1f));
     }
 
     protected void TickStun()
@@ -284,20 +300,24 @@ public abstract class BaseFighter : MonoBehaviour
     public bool IsAgainstWall(float dir)
     {
         if (leftWall == null || rightWall == null) return false;
-        float x = transform.position.x;
+        float x = Position.x;
         float half = BodyHalfWidth;
         const float touching = 0.001f;   // allow for rounding
         if (dir > 0f) return x >= rightWall.bounds.min.x - half - touching;
         return x <= leftWall.bounds.max.x + half + touching;
     }
 
-    // Half the body's width: keeps the body inside the walls and stops fighters walking through each other
+    // Half the body's width: keeps the body inside the walls and stops fighters walking through each other.
+    // From the box collider's size and the scale, not collider.bounds: the physics engine recomputes the bounds from
+    // the body's position, so their width can be off by a float32 step (1e-7), which moved both fighters slightly
+    // when they pushed each other. The Python simulator uses the same size × scale / 2.
     private Collider2D body;
     public float BodyHalfWidth
     {
         get
         {
             if (body == null) body = GetComponent<Collider2D>();
+            if (body is BoxCollider2D box) return box.size.x * Mathf.Abs(transform.lossyScale.x) / 2f;
             return body != null ? body.bounds.extents.x : 0f;
         }
     }
@@ -349,7 +369,7 @@ public abstract class BaseFighter : MonoBehaviour
     protected void UpdateFacing()
     {
         if (opponent == null) return;
-        float dx = opponent.transform.position.x - transform.position.x;
+        float dx = opponent.Position.x - Position.x;
         if (Mathf.Abs(dx) < facingDeadzone) return;
         bool shouldFaceRight = dx > 0f;
         if (shouldFaceRight != facingRight)

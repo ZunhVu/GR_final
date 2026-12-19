@@ -76,7 +76,7 @@ public class ScriptedCPU : MonoBehaviour, IFighterController
         else if (opponent.IsHitstun || opponent.IsCrouching) standingBlockMemory = 0;   // it got hit or ducked
         else if (standingBlockMemory > 0) standingBlockMemory--;
 
-        float dx = opponent.transform.position.x - self.transform.position.x;
+        float dx = opponent.Position.x - self.Position.x;
         float toward = dx >= 0f ? 1f : -1f;
 
         if (--ticksUntilDecision <= 0)

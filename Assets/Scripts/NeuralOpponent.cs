@@ -160,7 +160,7 @@ public class NeuralOpponent : MonoBehaviour, IFighterController
         }
         profile.Tick(self, opponent);
 
-        float dx = opponent.transform.position.x - self.transform.position.x;
+        float dx = opponent.Position.x - self.Position.x;
         float toward = dx > 0f ? 1f : dx < 0f ? -1f : (self.FacingRight ? 1f : -1f);
         cmd.moveX = moveChoice == MoveForward ? toward : moveChoice == MoveBack ? -toward : 0f;   // back = block
         cmd.crouch = crouchChoice;

@@ -1,0 +1,128 @@
+% ============================================================
+% Chapter 2. Requirement survey and analysis
+% Tables use only standard LaTeX (tabular with p{} columns and \hline).
+% ============================================================
+\chapter{Requirement survey and analysis}
+\label{chap:survey}
+
+The previous chapter described the problem of predictable, hand-scripted CPU opponents and set the objectives of building a fighting game with opponents trained by reinforcement learning. Before designing that game, it is necessary to know how existing games and research projects handle computer-controlled opponents, what they do well and where they fall short. This chapter therefore surveys comparable commercial games and research work in Section~\ref{sec:market-survey}, then states the purpose of the game in Section~\ref{sec:purpose}, how it is intended to be used in Section~\ref{sec:intended-use} and why the chosen approach is expected to work in Section~\ref{sec:justification}. Section~\ref{sec:requirements} gathers the resulting functional and non-functional requirements.
+
+% ------------------------------------------------------------
+\section{Market survey}
+\label{sec:market-survey}
+
+The survey draws on two sources: existing fighting games, whose opponents players already know, and research systems that apply artificial intelligence to fighting games. No separate survey of players was carried out; the needs of players are inferred from the features these games provide and from the limitations of scripted opponents described earlier.
+
+\subsection{Commercial fighting games}
+
+The \textit{Street Fighter} series by Capcom is the best-known example of the two-dimensional fighting game, and \textit{Street Fighter 6} \cite{sf6} is its current entry. Like this thesis's game, it is played from a side view, and every move is defined by its startup, active and recovery frames. Its single-player opponents are scripted CPUs offered at several difficulty levels. They are reliable and well tuned, but each level follows fixed patterns, and players commonly learn to beat a given level with a repeated tactic.
+
+Some commercial games have tried to replace fixed scripts with opponents that learn from players. In \textit{Killer Instinct} \cite{killerinstinct}, the Shadow feature lets players train a copy of their own play style, which other players can then fight. In \textit{Samurai Shodown} (2019) \cite{samuraishodown}, the Ghost system builds an opponent from a player's recorded matches. The \textit{Tekken} series \cite{tekken8} has long offered ghost opponents that imitate players, and \textit{Tekken 8} extends this idea. These systems show that players value opponents that behave like humans rather than scripts. Their aim, however, is to imitate a particular player, not to find a strong strategy, so a ghost inherits the weaknesses of the player it copies, and the methods behind these systems are not published in detail.
+
+\textit{Footsies} \cite{footsies} is a small two-dimensional fighting game built around a deliberately minimal move set: each character can only walk, attack and block. Its aim is to teach spacing and timing, which are the core skills of the genre, without long move lists. This thesis's game takes a similar position: a single character with three attacks, chosen so that the decisions of the game remain meaningful while the space of actions stays small enough to learn. \textit{Footsies}, however, uses a conventional scripted opponent.
+
+\subsection{Research on fighting game AI}
+
+FightingICE \cite{lu2013fighting} is a two-dimensional fighting game platform designed for research, used in an annual competition in which researchers submit AI agents. It has been used to study many methods, including Monte Carlo tree search \cite{yoshida2016application} and deep reinforcement learning. Its strength is a common environment in which agents can be compared. Its rules, characters and timing are fixed by the platform, however, and it is a research tool rather than a game made for players.
+
+Deep reinforcement learning has also been applied to commercial fighting games. Firoiu et al. trained agents for \textit{Super Smash Bros.\ Melee} that defeated expert human players \cite{firoiu2017beating}, and Oh et al. created agents for the fighting game \textit{Blade \& Soul} that reached the level of professional players, using self-play and a curriculum of opponents \cite{oh2022creating}. These results show that RL can produce strong fighting agents. They were obtained, however, with large computing resources inside games whose code is not available to others, and they do not describe how the game and the agents can be designed together by a small team.
+
+\subsection{Summary}
+
+The survey shows that the existing options either offer a polished game with a scripted or imitating opponent, or a strong learned agent that players cannot fight outside a research or closed commercial setting. The game proposed in this thesis combines both sides at a small scale. Its main strengths are that players can choose between a scripted CPU and two opponents trained by different RL algorithms in the same game, that the opponents are trained on exactly the rules the player experiences, and that the Training mode, with its frame meter, and the replays help players understand what happened in a match. Its compact move set, like that of \textit{Footsies}, keeps the game easy to learn while preserving the decisions that make the genre interesting.
+
+% ------------------------------------------------------------
+\section{Purpose}
+\label{sec:purpose}
+
+The game addresses a problem faced by players who practise alone: the opponents available to them are predictable. Against a scripted CPU, players can win with a tactic that would fail against a person, and in doing so they learn habits that do not help them against human opponents. The first purpose of the game is therefore to provide practice opponents that play by the real rules of the game, defend themselves, punish unsafe attacks and cannot be beaten by a single repeated pattern.
+
+The second purpose is to help players understand the timing that underlies the genre. Many players know that some attacks are safe and others are not, but not why. The Training mode makes this visible by showing the startup, active and recovery frames of each attack and the frame advantage after every exchange, so that players can see the consequence of each action.
+
+The third purpose concerns research. By training two different reinforcement learning algorithms on the same game, under the same conditions, the project makes it possible to observe how the choice of algorithm affects the strength and the style of the resulting opponent.
+
+% ------------------------------------------------------------
+\section{Intended use}
+\label{sec:intended-use}
+
+The game is a stand-alone product for personal computers and does not require an instructor or any other software. It is intended to be used in three ways. In the Versus mode, a player fights a computer-controlled opponent, choosing between the scripted CPU, the PPO agent and the DQN agent; the same mode also allows two computer-controlled opponents to fight each other, so that players can watch how the agents play. In the Training mode, a player practises against a dummy without a timer, uses the frame meter to study the timing of each attack and repeats a situation as often as needed. Saved matches can be watched again from the Replays page, so a player can review a lost match or an agent's play.
+
+For students and developers interested in reinforcement learning, the project is also intended as a reference: the game, the training environment and the training scripts together show the complete process from a game to a trained opponent inside it.
+
+% ------------------------------------------------------------
+\section{Justification for the use}
+\label{sec:justification}
+
+Research supports the use of reinforcement learning for this purpose. Deep RL agents have reached human-level play in a wide range of video games \cite{mnih2015human}, and in fighting games specifically they have defeated expert and professional players \cite{firoiu2017beating, oh2022creating}. The interest of commercial developers in learned opponents, shown by the ghost and shadow systems described in Section~\ref{sec:market-survey}, also indicates that players value opponents that behave differently from scripts.
+
+Building a new game rather than using an existing platform such as FightingICE is justified by the needs of the project. Training requires millions of matches, so the rules of the game must be reproduced exactly in a fast simulator, which is only possible when every detail of the game, including its timing and rounding, is under the developer's control. A custom game also allows the moves to be designed together with the learning problem, and allows the trained agents to be integrated into a finished product that players can use. The small scale of the game, with one character and three attacks, is what makes it realistic to complete both the game and the training within the time of a graduation thesis.
+
+% ------------------------------------------------------------
+\section{Requirements}
+\label{sec:requirements}
+
+The survey and the purposes above lead to the functional requirements listed in Table~\ref{tab:functional-requirements} and the non-functional requirements listed in Table~\ref{tab:nonfunctional-requirements}.
+
+\begin{table}[htbp]
+\centering
+\caption{Functional requirements}
+\label{tab:functional-requirements}
+\small
+\begin{tabular}{|p{1.1cm}|p{3.2cm}|p{8.6cm}|}
+\hline
+\textbf{ID} & \textbf{Requirement} & \textbf{Description} \\
+\hline
+FR1 & Fighting & Walk, crouch, block standing and crouching, and perform a mid attack, a low attack and a follow-up attack, each with startup, active and recovery frames \\
+\hline
+FR2 & Hit rules & Hits, blocks, chip damage, hitstun and blockstun, pushback, counter hits, target combo and knockdown \\
+\hline
+FR3 & Rounds and matches & 100-second rounds, first to two rounds, wins by knockout or on time, draws, announcements and a match end menu \\
+\hline
+FR4 & Versus mode & Each side controlled by the player, the scripted CPU, the PPO agent or the DQN agent, including CPU against CPU \\
+\hline
+FR5 & Training mode & A practice dummy, no timer, health that refills, and a frame meter showing frame data and frame advantage \\
+\hline
+FR6 & Trained opponents & PPO and DQN agents that run inside the game and control a fighter under the same rules as the player \\
+\hline
+FR7 & Menus & Main menu, mode selection, character selection with a controller choice for each side \\
+\hline
+FR8 & Pause & Pause a match, continue, return to character selection or the main menu, and set the music and effects volume \\
+\hline
+FR9 & Controls & Show the controls and let the player change the keys, saved between sessions \\
+\hline
+FR10 & Match logs and replays & Record every match and watch saved matches again \\
+\hline
+FR11 & Feedback & Health bars, round display, music and sound effects for hits, blocks, knockdowns and round events \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Non-functional requirements}
+\label{tab:nonfunctional-requirements}
+\small
+\begin{tabular}{|p{1.1cm}|p{3.2cm}|p{8.6cm}|}
+\hline
+\textbf{ID} & \textbf{Requirement} & \textbf{Description} \\
+\hline
+NFR1 & Determinism & The game advances at a fixed 60 ticks per second, and the same inputs always produce the same match \\
+\hline
+NFR2 & Simulator fidelity & The training simulator reproduces matches recorded in the game exactly, tick for tick \\
+\hline
+NFR3 & Agent response time & An agent chooses its action within one tick, so it never slows the game down \\
+\hline
+NFR4 & Fairness & Agents observe only information available to a player and act under the same rules and timing \\
+\hline
+NFR5 & Training efficiency & An agent can be trained on a single personal computer within a few hours \\
+\hline
+NFR6 & Reproducibility & Training settings, results and the game data used are recorded, so runs can be repeated and compared \\
+\hline
+NFR7 & Platform & The game runs as a Windows build with keyboard or gamepad \\
+\hline
+NFR8 & Extensibility & Characters and attacks are defined as data, so they can be changed or added without changing the engine \\
+\hline
+\end{tabular}
+\end{table}
+
+This chapter compared the proposed game with commercial fighting games and research systems. Commercial games offer polished play but scripted or imitating opponents, while research has produced strong learned agents that players cannot fight in an accessible game. The proposed game fills this gap at a small scale by placing a scripted CPU and two RL agents, trained on exactly the rules of the game, in the same finished product, and the requirements in Tables~\ref{tab:functional-requirements} and~\ref{tab:nonfunctional-requirements} define what it must provide. The next chapter presents the methodology: the fighting game concepts and reinforcement learning methods on which the work relies, and how the game and the agents were designed and trained.

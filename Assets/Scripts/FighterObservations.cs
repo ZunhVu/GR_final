@@ -20,7 +20,7 @@ public static class FighterObservations
     public static void Collect(List<float> o, Fighter self, Fighter opponent, RoundManager roundManager,
                                OpponentProfile profile, bool followUpAllowed, bool observeProfile)
     {
-        float dx = opponent.transform.position.x - self.transform.position.x;
+        float dx = opponent.Position.x - self.Position.x;
         float toward = dx > 0f ? 1f : dx < 0f ? -1f : (self.FacingRight ? 1f : -1f);
         float stageWidth = 4f, minX = -2f, maxX = 2f;
         if (self.TryGetStage(out float lo, out float hi) && hi > lo) { minX = lo; maxX = hi; stageWidth = hi - lo; }
@@ -32,8 +32,8 @@ public static class FighterObservations
 
         // distances (5)
         o.Add(Mathf.Clamp01(Mathf.Abs(dx) / stageWidth));
-        o.Add(Mathf.Clamp01(WallBehind(self.transform.position.x, toward, minX, maxX) / stageWidth));
-        o.Add(Mathf.Clamp01(WallBehind(opponent.transform.position.x, -toward, minX, maxX) / stageWidth));
+        o.Add(Mathf.Clamp01(WallBehind(self.Position.x, toward, minX, maxX) / stageWidth));
+        o.Add(Mathf.Clamp01(WallBehind(opponent.Position.x, -toward, minX, maxX) / stageWidth));
         o.Add(self.AttackWouldReach(0) ? 1f : 0f);         // would my stab hit right now?
         o.Add(self.AttackWouldReach(0, true) ? 1f : 0f);   // would my low stab hit right now?
 

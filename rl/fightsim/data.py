@@ -11,11 +11,31 @@ made in Unity. `tests/run_tests.py` checks that the built-in MYRMILLO still matc
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, replace
+import struct
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 Vec2 = Tuple[float, float]
+
+_F32 = struct.Struct("<f")
+
+
+def _as_float32(obj) -> None:
+    """Round every decimal number of a data object to float32, as Unity stores it (a C# float field).
+
+    Without this, 0.4 or 0.18 stay double precision here, and e.g. 0.18 / 7 (the follow-up's slide per tick) or
+    0.4 * dt (walking back) can come out one float32 step from Unity's 0.18f / 7 and 0.4f * dt. Usually the step
+    disappears when it is added to the position, but not always (found 18 Dec 2026 in recorded matches)."""
+    def f32(v: float) -> float:
+        return _F32.unpack(_F32.pack(v))[0]
+
+    for fl in fields(obj):
+        v = getattr(obj, fl.name)
+        if isinstance(v, float):
+            object.__setattr__(obj, fl.name, f32(v))
+        elif isinstance(v, tuple) and v and all(isinstance(x, float) for x in v):
+            object.__setattr__(obj, fl.name, tuple(f32(x) for x in v))
 
 MID, LOW = 0, 1          # AttackHeight
 TICKS_PER_SECOND = 60
@@ -60,6 +80,9 @@ class AttackData:
     def has_extra_hurtbox(self) -> bool:
         return self.extra_hurtbox_size[0] > 0 and self.extra_hurtbox_size[1] > 0
 
+    def __post_init__(self) -> None:
+        _as_float32(self)
+
     @property
     def total_ticks(self) -> int:
         return self.startup_ticks + self.active_ticks + self.recovery_ticks
@@ -85,6 +108,9 @@ class CharacterData:
     # From the prefab: transform scale and the body collider (used for walls and body pushing)
     scale: float = 1.5
     body_width: float = 0.15
+
+    def __post_init__(self) -> None:
+        _as_float32(self)
 
     @property
     def has_follow_up(self) -> bool:
@@ -129,8 +155,10 @@ LOW_STAB = AttackData(
     counter_damage_multiplier=1.1, counter_hit_bonus_stun=4,
     punish_damage_multiplier=2.0, punish_counter_bonus_stun=8,
 )
-HEAVY_SLASH = AttackData(
-    name="heavy slash", height=MID, startup_ticks=4, active_ticks=3, recovery_ticks=20,
+# The follow-up. Called "heavy slash" until 20 Dec 2026 (renamed in Myrmillo.asset; same numbers, same dataHash):
+# logs recorded before then name it "heavy slash", which rl/tests/parity.py treats as the same move.
+SHIELD_BASH = AttackData(
+    name="shield bash", height=MID, startup_ticks=4, active_ticks=3, recovery_ticks=20,
     hitbox_offset=(0.12, 0.156), hitbox_size=(0.14, 0.12),
     extra_hurtbox_offset=(0.1, 0.15), extra_hurtbox_size=(0.3, 0.2),
     extra_hurtbox_start_tick=1, extra_hurtbox_end_tick=0,
@@ -141,11 +169,13 @@ HEAVY_SLASH = AttackData(
     punish_damage_multiplier=1.5, punish_counter_bonus_stun=4,
 )
 
+HEAVY_SLASH = SHIELD_BASH   # the old name, kept for scripts that still import it
+
 MYRMILLO = CharacterData(
     name="Myrmillo", max_health=100, forward_speed=0.5, backward_speed=0.4,
     hurtbox_offset=(0.005, 0.155), hurtbox_size=(0.15, 0.31),
     crouch_hurtbox_offset=(0.0, 0.105), crouch_hurtbox_size=(0.15, 0.21),
-    attacks=(STAB,), crouch_attacks=(LOW_STAB,), follow_up=HEAVY_SLASH,
+    attacks=(STAB,), crouch_attacks=(LOW_STAB,), follow_up=SHIELD_BASH,
     follow_up_window_ticks=8, knockdown_fall_ticks=20, knockdown_down_ticks=20, knockdown_get_up_ticks=18,
     scale=1.5, body_width=0.15,
 )

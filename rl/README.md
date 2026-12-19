@@ -66,7 +66,7 @@ the HParams tab, 6009), `tensorboard-v3` (the v3 runs next to the tuned runs, wi
 | `export_onnx.py` | checkpoint → `Assets/Resources/Models/<name>.onnx` + `rl/exports/<name>.vectors.json` | getting an agent into Unity |
 | `fightsim/` | the game rules: `fighter.py` (movement, attacks, blocking, stun), `match.py` (rounds, timer), `data.py` (frame data), `controllers.py` (scripted CPU, dummies), `profile.py` (opponent profile) | only if you need the game's details |
 | `hpsearch.py` | random search over the PPO / DQN settings; each trial is the first part of a full `train.py` run | tuning |
-| `tests/run_tests.py`, `tests/parity.py` | 28 unit tests; replaying Unity matches through the simulator | examples of using the env |
+| `tests/run_tests.py`, `tests/parity.py` | 30 unit tests; replaying Unity matches through the simulator | examples of using the env |
 | `tensorboard_launch.py` | starts TensorBoard (see Quick start) | |
 
 **Suggested reading order:** this README → `fightenv/env.py` → `agents/cleanrl_ppo.py` (the `MODIFIED` lines) →
@@ -188,9 +188,10 @@ dummy, so the first stage would give no reward at all. Evaluation always uses th
 - Only the agent's own side is learned from. The snapshot is part of the environment.
 - `--no-self-play` stops the curriculum before self-play (at the hard stage, or stage 3 without it).
 
-**Agents never fight other agents.** A snapshot is always the agent's own network. PPO and DQN never play each
-other, and neither plays an earlier agent (v1, v2), in training or in evaluation: evaluations use the scripted
-opponents only, so every agent is measured against the same fixed opponents.
+**Agents never train against other agents.** A snapshot is always the agent's own network. PPO and DQN never play
+each other, and neither plays an earlier agent (v1, v2), in training or in the evaluations during and after training:
+those use the scripted opponents only, so every agent is measured against the same fixed opponents. Agents meet
+only in the separate head-to-head evaluation (`head_to_head.py`, below).
 
 The win rate against the newest snapshot stays around 50% however good the agent gets. To see progress, look at the
 win rate against older snapshots (`rollout_by_opponent/self_past`), which should stay higher, and at the evaluation
@@ -472,6 +473,27 @@ simulator. It compares every hit and block (tick, attacker, move, result, damage
 winner, health, positions). It reads the logs in `rl/tests/data/match_logs` and `MatchLogs/`. Positions are computed
 in float32 like Unity, because an exact touch between a hitbox and a hurtbox decides whether an attack hits.
 
+**Bit-for-bit positions (18 Dec 2026).** A recorded PPO-vs-DQN match stopped reproducing: a low stab at exactly its
+maximum reach (overlap 3e-8, one float32 step) hit in the simulator and missed in Unity. Tracing Unity's positions
+every tick showed three causes, all fixed:
+
+- **Unity moved the fighters through the physics engine** (`rb.MovePosition`). The Rigidbody2D keeps its centre of
+  mass, offset 0.0075 from the fighter's centre, so the position read back could be a float32 step off (in 45 of
+  318 recorded round ends). Unity now keeps the exact position in `BaseFighter.Position` for all gameplay; the
+  physics body only follows it for display.
+- **The body half-width came from the collider's physics bounds**, which are recomputed from the body's position.
+  It is now the box collider's size × scale / 2, the simulator's value.
+- **The simulator rounded differently from Unity in two places.** The character numbers (0.4 walking back, 0.18 for
+  the follow-up's slide) stayed double precision; they are now float32, as Unity stores them
+  (`fightsim/data.py`). And Unity's Mono runtime keeps float arithmetic in double precision until a value is passed
+  as a float argument, returned, stored in a field or chosen by `?:`; body separation (`separate_bodies`) now
+  rounds at exactly those points, which matched all 6,364 traced ticks where the fighters touched.
+
+With the three fixes, 32 traced matches (49,736 ticks) match Unity's positions bit for bit on every tick, and every
+log recorded since reproduces exactly, round-end positions included. Logs from then on have `formatVersion` 2: a
+round's `x` is the exact position after that tick's move (format 1 stored the position before it). This is the
+Editor (Mono); an IL2CPP build computes in float32 and could differ by a float32 step in the same rare cases.
+
 - Each log is replayed with the character numbers it was recorded with: `DATA_BY_HASH` in `parity.py` maps the
   log's `dataHash` to a version of Myrmillo in `fightsim/data.py`:
 
@@ -481,11 +503,17 @@ in float32 like Unity, because an exact touch between a hitbox and a hurtbox dec
   | `1911dded` | `MYRMILLO_AGENTS_V1`, first agents commit (29 Nov) | 4 damage, extended hurtbox |
   | `6e3adf82` | `MYRMILLO`, **current** (since 1 Dec, = `Myrmillo.asset`) | **3 damage**, extended hurtbox |
 
-  All 74 logs with these numbers reproduce **exactly** (checked 8 Dec 2026). A log with an unknown hash is replayed
-  with the current asset and counted if it matches; the 2 logs from before the freeze (follow-up recovery 30) are skipped.
+  All 186 logs with these numbers reproduce **exactly** (checked 18 Dec 2026, `rl/tests/data/match_logs`,
+  `MatchLogs/` and `MatchLogs/deleted/`). A log with an unknown hash is replayed with the current asset and counted if
+  it matches; the 2 logs from before the freeze (follow-up recovery 30) are skipped, and so are 2 logs recorded
+  while Unity still moved through the physics engine, where that rounding changed a hit (`KNOWN_PHYSICS_ROUNDING`
+  in `parity.py`).
+- The follow-up was renamed from "heavy slash" to "shield bash" on 20 Dec 2026 (same numbers, same `dataHash`).
+  Older logs use the old name; `MOVE_ALIASES` in `parity.py` treats both as the same move.
 - Training and evaluation read `Assets/Data/Character/Myrmillo/Myrmillo.asset` at start-up, so they follow edits
-  made in Unity. The v2, v2-hard and tuned agents trained with the current numbers (low stab 3); the v1 agents with
-  the freeze numbers.
+  made in Unity. The v2, v2-hard, tuned, v3 and 3M agents trained with the current numbers (low stab 3); the v1
+  agents with the freeze numbers. All of them trained before the float32 fixes above, on a simulator that could be a
+  float32 step off in rare exact-touch cases, which is too small to matter for what they learned.
 - The test `asset_matches_builtin_data` checks that `MYRMILLO` equals the asset. If you change the asset again:
   update `MYRMILLO` (keep the old one as a new `MYRMILLO_..._V*`), record a match in Unity, add its `dataHash` to
   `DATA_BY_HASH`, and run `python rl/tests/parity.py`.
@@ -496,13 +524,12 @@ in float32 like Unity, because an exact touch between a hitbox and a hurtbox dec
 |---|---|---|
 | `fighter_ppo.onnx` | **PPO 3M**, `runs/ppo_v3_3m/checkpoints/final.pt` (step 2,995,200) | 3M steps: the six-stage curriculum, the 1.5× penalty on unblocked hits, the tuned settings |
 | `fighter_dqn.onnx` | **DQN 3M**, `runs/dqn_v3_3m/checkpoints/final.pt` (step 3,000,000) | the same, with `exploration_fraction` 0.289 |
-| `fighter_ppo_v1.onnx` | PPO v1, `runs/smoke_cleanrl_ppo/checkpoints/final.pt` | 594k steps, no self-play |
-| `fighter_dqn_v1.onnx` | DQN v1, `runs/smoke_cleanrl_dqn/checkpoints/step_100000.pt` | 100k steps, no self-play |
 
 Earlier agents in `fighter_ppo.onnx` / `fighter_dqn.onnx`: the v2 agents (`ppo_selfplay_v2`, `dqn_selfplay_v2`)
 until 6 Dec, in git at commit `d0f61763`; the v2-hard agents (`ppo_v2_hard`, `dqn_v2_hard`) from 6 to 8 Dec; the
 tuned agents (`ppo_v2_tuned`, `dqn_v2_tuned`) from 8 to 18 Dec, in git at commit `e22e33e8`. The v3 agents (2M
-steps) were never in the game. Any of them can be exported again from its checkpoint. One seed per run, so none of
+steps) were never in the game. The v1 smoke-test models (`fighter_ppo_v1.onnx` / `fighter_dqn_v1.onnx`) were
+removed on 20 Dec 2026 and remain in git history. Any of them can be exported again from its checkpoint. One seed per run, so none of
 these are final results.
 
 Checked in Unity on 18 Dec (`NeuralOpponentChecks.RunAllBatch`, `Logs/neural_check_v3_3m.log`): both 3M networks
@@ -676,7 +703,7 @@ used the old five stages, numbered as below (stage 1 was both dummies):
   too; PPO beats the punisher partly on chip damage (a blocked low stab still costs 1 health and is even on block).
 - **`best.pt` stops improving at the maximum score**, so it is often not the best checkpoint (see above).
 - **No league play.** Self-play only uses the agent's own snapshots, and agents never fight other agents in training
-  or evaluation, which is why PPO never had to learn to deal with blocking.
+  (only in the separate head-to-head evaluation), which is why PPO never had to learn to deal with blocking.
 - **One seed per run.** The search compared every trial on one seed and 80 evaluation matches, so close trials (most
   of the PPO ones) aren't reliably ranked, and its 750k-step trials can miss settings that only pay off later in
   self-play. The settings were tuned with the old reward and curriculum and kept since; with the current curriculum

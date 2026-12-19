@@ -1,6 +1,6 @@
 # Smoke test report v2: CleanRL PPO and DQN with self-play
 
-> **Historical report.** It describes the code as it was on that date. Since then the Unity ML-Agents path (`FighterAgent.cs`) and the agent-vs-agent evaluation (reference agents, head-to-head round robin) have been removed: agents are now only evaluated against the scripted opponents. The current state is in [README.md](README.md).
+> **Historical report.** It describes the code as it was on that date. Since then the Unity ML-Agents path (`FighterAgent.cs`) and the agent-vs-agent evaluation (reference agents, head-to-head round robin) have been removed. Agents are evaluated against the scripted opponents (`evaluate.py`) and, since 17 Dec 2026, against each other with a new tool, `head_to_head.py`. The current state is in [README.md](README.md).
 
 1 Dec 2026. One seed per algorithm: PPO 2M steps, DQN 1.5M steps, about 2 h 22 min each, run side by side (PPO updates on CUDA, DQN on the CPU, which is 2.3× faster for its small batches).
 This checks that the new MDP, the counter-attacking dummy and self-play work end to end. It is not a final result.
